@@ -1,0 +1,233 @@
+/**
+ * Terminal output for the CLI: banner, progress, errors, JSON and template
+ * lists. Pure formatting functions so the output can be tested without a TTY.
+ */
+
+import {
+	isMachineError,
+	type MachineInfo,
+	type ProgressEvent,
+	type ProgressStage,
+} from "@vmly/core";
+
+export interface ColorEnv {
+	isTTY?: boolean;
+	env?: NodeJS.ProcessEnv;
+}
+
+const ANSI_PATTERN = /\u001b\[[0-9;]*[A-Za-z]/g;
+
+export function stripAnsi(text: string): string {
+	return text.replace(ANSI_PATTERN, "");
+}
+
+export function colorEnabled(target: ColorEnv): boolean {
+	if (target.isTTY !== true) {
+		return false;
+	}
+	const env = target.env ?? process.env;
+	if (Object.hasOwn(env, "NO_COLOR")) {
+		return false;
+	}
+	if (env.TERM === "dumb") {
+		return false;
+	}
+	return true;
+}
+
+function paint(code: number, text: string, color: boolean): string {
+	return color ? `\u001b[${code}m${text}\u001b[0m` : text;
+}
+
+const bold = (text: string, color: boolean) => paint(1, text, color);
+const dim = (text: string, color: boolean) => paint(2, text, color);
+const red = (text: string, color: boolean) => paint(31, text, color);
+const green = (text: string, color: boolean) => paint(32, text, color);
+const cyan = (text: string, color: boolean) => paint(36, text, color);
+
+export function formatDuration(ms: number): string {
+	if (ms < 1000) {
+		return `${Math.round(ms)} ms`;
+	}
+	return `${(ms / 1000).toFixed(1)} s`;
+}
+
+export interface BannerOptions {
+	elapsedMs: number;
+	color: boolean;
+}
+
+/** Two-line banner: machine facts, then readiness and the quit/persistence hints. */
+export function formatBanner(info: MachineInfo, options: BannerOptions): string {
+	const { color } = options;
+	const sep = dim(" · ", color);
+	const cpus = `${info.cpus} CPU${info.cpus === 1 ? "" : "s"}`;
+	const storage = info.storage === "ephemeral" ? "ephemeral" : `storage: ${info.storage}`;
+	const line1 = [
+		bold(`vmly ${info.version}`, color),
+		info.template,
+		`${info.memoryMiB} MiB`,
+		cpus,
+		info.storage === "ephemeral" ? dim(storage, color) : storage,
+	].join(sep);
+	const readiness = green(`ready in ${formatDuration(options.elapsedMs)}`, color);
+	const hint =
+		info.storage === "ephemeral"
+			? dim("changes are discarded on exit (--storage <name> keeps changes)", color)
+			: dim(`changes are kept in storage "${info.storage}"`, color);
+	const line2 = [readiness, `Ctrl-] to quit`, hint].join(sep);
+	return `${line1}\n${line2}\n`;
+}
+
+export interface ErrorOptions {
+	color: boolean;
+	debug?: boolean;
+}
+
+/** Human-readable error block (with hint, and a stack when debug is on). */
+export function renderError(error: unknown, options: ErrorOptions): string {
+	const { color } = options;
+	const label = red("error:", color);
+	if (isMachineError(error)) {
+		const lines = [`${label} ${error.message}`];
+		if (error.hint !== undefined) {
+			lines.push(`${dim("hint:", color)} ${error.hint}`);
+		}
+		if (options.debug === true && error.cause instanceof Error && error.cause.stack !== undefined) {
+			lines.push(dim(error.cause.stack, color));
+		}
+		return `${lines.join("\n")}\n`;
+	}
+	if (error instanceof Error) {
+		const lines = [`${label} unexpected error: ${error.message}`];
+		if (options.debug === true && error.stack !== undefined) {
+			lines.push(dim(error.stack, color));
+		} else {
+			lines.push(dim("(set VMLY_DEBUG=1 to see the stack trace)", color));
+		}
+		return `${lines.join("\n")}\n`;
+	}
+	return `${label} unexpected error: ${String(error)}\n`;
+}
+
+export interface JsonResult {
+	stdout: string;
+	stderr: string;
+	exitCode: number | null;
+	signal: number | null;
+}
+
+/** One JSON line with the four exec result fields. */
+export function formatJsonResult(result: JsonResult): string {
+	return `${JSON.stringify({
+		stdout: result.stdout,
+		stderr: result.stderr,
+		exitCode: result.exitCode,
+		signal: result.signal,
+	})}\n`;
+}
+
+export interface TemplateListEntry {
+	name: string;
+	description: string;
+}
+
+export function formatTemplateList(
+	entries: readonly TemplateListEntry[],
+	options: { color: boolean },
+): string {
+	const width = entries.reduce((max, entry) => Math.max(max, entry.name.length), 0);
+	return entries
+		.map((entry) => `${cyan(entry.name.padEnd(width), options.color)}  ${entry.description}`)
+		.join("\n")
+		.concat("\n");
+}
+
+export interface ProgressStream {
+	write(chunk: string): unknown;
+	isTTY?: boolean;
+}
+
+export interface ProgressPrinterOptions {
+	enabled: boolean;
+	color: boolean;
+}
+
+const CLEAR_LINE = "\r\u001b[2K";
+
+/** A single rewritten progress line on stderr while a machine boots. */
+export class ProgressPrinter {
+	#stream: ProgressStream;
+	#enabled: boolean;
+	#color: boolean;
+	#active = false;
+
+	constructor(stream: ProgressStream, options: ProgressPrinterOptions) {
+		this.#stream = stream;
+		this.#enabled = options.enabled && stream.isTTY === true;
+		this.#color = options.color;
+	}
+
+	get active(): boolean {
+		return this.#active;
+	}
+
+	#message(event: ProgressEvent): string | undefined {
+		switch (event.stage) {
+			case "support":
+				return "checking engine";
+			case "template":
+				return event.detail === undefined ? "preparing template" : `preparing ${event.detail}`;
+			case "download":
+				return event.detail === undefined
+					? "downloading alpine"
+					: `downloading alpine ${dim(event.detail, this.#color)}`;
+			case "boot":
+				return event.detail === undefined ? "booting" : `booting ${event.detail}`;
+			case "install":
+				return event.detail === undefined
+					? "installing packages (first use)"
+					: `installing ${event.detail} (first use)`;
+			case "snapshot":
+				return "saving template snapshot";
+			case "ready":
+				return undefined;
+		}
+	}
+
+	#paintLine(message: string): void {
+		this.#stream.write(`${CLEAR_LINE}${dim("…", this.#color)} ${message}`);
+		this.#active = true;
+	}
+
+	update(event: ProgressEvent): void {
+		if (!this.#enabled || event.stage === "ready") {
+			return;
+		}
+		const message = this.#message(event);
+		if (message !== undefined) {
+			this.#paintLine(message);
+		}
+	}
+
+	clear(): void {
+		if (this.#enabled && this.#active) {
+			this.#stream.write(CLEAR_LINE);
+		}
+		this.#active = false;
+	}
+
+	/** Clear the progress line and print the machine banner. */
+	finish(info: MachineInfo, elapsedMs: number): void {
+		if (!this.#enabled) {
+			return;
+		}
+		if (this.#active) {
+			this.#stream.write(CLEAR_LINE);
+			this.#active = false;
+		}
+		this.#stream.write(formatBanner(info, { elapsedMs, color: this.#color }));
+	}
+}
+
+export type { ProgressStage };

@@ -1,0 +1,392 @@
+/**
+ * Command-line argument parsing for `vmly`. Pure and testable: no process
+ * access, only argv in and a Command or UsageError out.
+ */
+
+import { BUILTIN_TEMPLATES, isBuiltinTemplate } from "@vmly/core";
+
+export interface GlobalFlags {
+	template?: string;
+	memory?: number;
+	cpus?: number;
+	storage?: string;
+	workdir?: string;
+	ephemeral?: boolean;
+	noNet?: boolean;
+	ports: number[];
+	json: boolean;
+	quiet: boolean;
+}
+
+export type Command =
+	| { kind: "help" }
+	| { kind: "version" }
+	| { kind: "shell"; flags: GlobalFlags }
+	| { kind: "run"; command: string; flags: GlobalFlags }
+	| { kind: "template-list"; flags: GlobalFlags }
+	| { kind: "template-build"; name: string; flags: GlobalFlags };
+
+export class UsageError extends Error {
+	readonly hint: string | undefined;
+
+	constructor(message: string, hint?: string) {
+		super(message);
+		this.name = "UsageError";
+		if (hint !== undefined) {
+			this.hint = hint;
+		}
+	}
+}
+
+const MEMORY_RANGE = { min: 64, max: 65536 };
+const CPU_RANGE = { min: 1, max: 16 };
+const STORAGE_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const BUILTINS = BUILTIN_TEMPLATES.map((recipe) => recipe.name).join(", ");
+
+export const HELP_TEXT = `vmly — a portable Linux machine in WebAssembly
+
+Usage:
+  vmly [options]                       interactive Linux shell (Ctrl-] to quit)
+  vmly run [options] "<command>"       run one command, stream its output, exit with its code
+  vmly template list                   list built-in templates
+  vmly template build <name>           prebuild/cache a template (warms the snapshot cache)
+  vmly --help | --version
+
+Options:
+  -t, --template <name>   base (default), alpine, python-node, ffmpeg
+      --memory <MiB>      guest memory, 64–65536 (default 512)
+      --cpus <n>          guest CPUs, 1–16 (default 1)
+      --storage <name>    keep changes in a persistent data disk
+      --ephemeral         force ephemeral storage (default)
+      --workdir <dir>     host folder mounted at /work (default: current directory)
+      --no-net            boot without network access
+      --port <port>       expose a guest TCP port on 127.0.0.1 (interactive shell, repeatable)
+      --json              print {"stdout","stderr","exitCode","signal"} (vmly run)
+  -q, --quiet             hide banner and progress
+  -h, --help              show this help
+  -v, --version           print the version
+
+Notes:
+  The working directory is mounted at /work and commands start there.
+  Interactive shells and runs are ephemeral unless --storage <name> is given.
+  Recipe templates (python-node, ffmpeg) install packages on first use (network
+  required) and are cached afterwards.
+
+Examples:
+  vmly run "uname -a"
+  vmly run --template python-node "python3 -c 'print(6 * 7)'"
+  vmly --template python-node --storage work
+`;
+
+interface RawFlags {
+	template?: string;
+	memory?: string;
+	cpus?: string;
+	storage?: string;
+	workdir?: string;
+	ephemeral?: boolean;
+	noNet?: boolean;
+	ports: number[];
+	json: boolean;
+	quiet: boolean;
+}
+
+function nonEmpty(flag: string, value: string): string {
+	if (value.length === 0) {
+		throw new UsageError(`${flag} needs a value`, "Run 'vmly --help' for usage.");
+	}
+	return value;
+}
+
+function parseMemory(raw: string): number {
+	const value = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+	if (!Number.isInteger(value) || value < MEMORY_RANGE.min || value > MEMORY_RANGE.max) {
+		throw new UsageError(
+			`--memory must be an integer between ${MEMORY_RANGE.min} and ${MEMORY_RANGE.max} (got ${JSON.stringify(raw)})`,
+			"Example: --memory 1024",
+		);
+	}
+	return value;
+}
+
+function parseCpus(raw: string): number {
+	const value = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+	if (!Number.isInteger(value) || value < CPU_RANGE.min || value > CPU_RANGE.max) {
+		throw new UsageError(
+			`--cpus must be an integer between ${CPU_RANGE.min} and ${CPU_RANGE.max} (got ${JSON.stringify(raw)})`,
+			"Example: --cpus 2",
+		);
+	}
+	return value;
+}
+
+function parsePort(raw: string): number {
+	const value = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+	if (!Number.isInteger(value) || value < 1 || value > 65535) {
+		throw new UsageError(
+			`--port must be an integer between 1 and 65535 (got ${JSON.stringify(raw)})`,
+			"Example: --port 3000",
+		);
+	}
+	return value;
+}
+
+function parseStorage(raw: string): string {
+	if (!STORAGE_NAME.test(raw)) {
+		throw new UsageError(
+			`--storage must be 1–64 letters, digits, dot, underscore or hyphen (got ${JSON.stringify(raw)})`,
+			"Example: --storage work",
+		);
+	}
+	return raw;
+}
+
+function buildFlags(raw: RawFlags): GlobalFlags {
+	const flags: GlobalFlags = {
+		ports: raw.ports,
+		json: raw.json,
+		quiet: raw.quiet,
+	};
+	if (raw.template !== undefined) {
+		flags.template = raw.template;
+	}
+	if (raw.memory !== undefined) {
+		flags.memory = parseMemory(raw.memory);
+	}
+	if (raw.cpus !== undefined) {
+		flags.cpus = parseCpus(raw.cpus);
+	}
+	if (raw.storage !== undefined) {
+		flags.storage = parseStorage(raw.storage);
+	}
+	if (raw.workdir !== undefined) {
+		flags.workdir = raw.workdir;
+	}
+	if (raw.ephemeral === true) {
+		flags.ephemeral = true;
+	}
+	if (raw.noNet === true) {
+		flags.noNet = true;
+	}
+	return flags;
+}
+
+function assertOnlyAllowed(raw: RawFlags, allowed: Set<keyof RawFlags>, commandName: string): void {
+	const provided: (keyof RawFlags)[] = [];
+	if (raw.template !== undefined) provided.push("template");
+	if (raw.memory !== undefined) provided.push("memory");
+	if (raw.cpus !== undefined) provided.push("cpus");
+	if (raw.storage !== undefined) provided.push("storage");
+	if (raw.workdir !== undefined) provided.push("workdir");
+	if (raw.ephemeral === true) provided.push("ephemeral");
+	if (raw.noNet === true) provided.push("noNet");
+	if (raw.ports.length > 0) provided.push("ports");
+	if (raw.json) provided.push("json");
+	if (raw.quiet) provided.push("quiet");
+	const flagName: Record<keyof RawFlags, string> = {
+		template: "--template",
+		memory: "--memory",
+		cpus: "--cpus",
+		storage: "--storage",
+		workdir: "--workdir",
+		ephemeral: "--ephemeral",
+		noNet: "--no-net",
+		ports: "--port",
+		json: "--json",
+		quiet: "--quiet",
+	};
+	for (const key of provided) {
+		if (!allowed.has(key)) {
+			throw new UsageError(
+				`${flagName[key]} is not supported for ${commandName}`,
+				"Run 'vmly --help' for usage.",
+			);
+		}
+	}
+}
+
+function assertNoConflicts(raw: RawFlags): void {
+	if (raw.storage !== undefined && raw.ephemeral === true) {
+		throw new UsageError(
+			"--storage and --ephemeral cannot be used together",
+			"Pick one: --storage <name> keeps changes, --ephemeral discards them.",
+		);
+	}
+}
+
+export function parseArgs(argv: string[]): Command {
+	const raw: RawFlags = { ports: [], json: false, quiet: false };
+	const positionals: string[] = [];
+	let flagsEnded = false;
+
+	const nextValue = (index: number, flag: string): { value: string; nextIndex: number } => {
+		const next = argv[index + 1];
+		if (next === undefined) {
+			throw new UsageError(`${flag} needs a value`, "Run 'vmly --help' for usage.");
+		}
+		return { value: next, nextIndex: index + 1 };
+	};
+
+	for (let i = 0; i < argv.length; i++) {
+		const token = argv[i] as string;
+		if (flagsEnded) {
+			positionals.push(token);
+			continue;
+		}
+		if (token === "--") {
+			flagsEnded = true;
+			continue;
+		}
+		if (token === "--help" || token === "-h") {
+			return { kind: "help" };
+		}
+		if (token === "--version" || token === "-v") {
+			return { kind: "version" };
+		}
+		if (token.startsWith("--")) {
+			const eq = token.indexOf("=");
+			const name = eq >= 0 ? token.slice(0, eq) : token;
+			const inline = eq >= 0 ? token.slice(eq + 1) : undefined;
+			const takeValue = (): string => {
+				if (inline !== undefined) {
+					return inline;
+				}
+				const taken = nextValue(i, name);
+				i = taken.nextIndex;
+				return taken.value;
+			};
+			const rejectInline = (): void => {
+				if (inline !== undefined) {
+					throw new UsageError(`${name} does not take a value`, "Run 'vmly --help' for usage.");
+				}
+			};
+			switch (name) {
+				case "--template":
+					raw.template = nonEmpty(name, takeValue());
+					break;
+				case "--memory":
+					raw.memory = takeValue();
+					break;
+				case "--cpus":
+					raw.cpus = takeValue();
+					break;
+				case "--storage":
+					raw.storage = takeValue();
+					break;
+				case "--workdir":
+					raw.workdir = nonEmpty(name, takeValue());
+					break;
+				case "--port":
+					raw.ports.push(parsePort(takeValue()));
+					break;
+				case "--ephemeral":
+					rejectInline();
+					raw.ephemeral = true;
+					break;
+				case "--no-net":
+					rejectInline();
+					raw.noNet = true;
+					break;
+				case "--json":
+					rejectInline();
+					raw.json = true;
+					break;
+				case "--quiet":
+					rejectInline();
+					raw.quiet = true;
+					break;
+				default:
+					throw new UsageError(`unknown option: ${name}`, "Run 'vmly --help' to list options.");
+			}
+			continue;
+		}
+		if (token.startsWith("-") && token.length > 1) {
+			if (token === "-t") {
+				const taken = nextValue(i, "-t");
+				i = taken.nextIndex;
+				raw.template = nonEmpty("-t/--template", taken.value);
+			} else if (token === "-q") {
+				raw.quiet = true;
+			} else {
+				throw new UsageError(`unknown option: ${token}`, "Run 'vmly --help' to list options.");
+			}
+			continue;
+		}
+		positionals.push(token);
+	}
+
+	const first = positionals[0];
+	if (first === undefined || first === "shell") {
+		if (first === "shell" && positionals.length > 1) {
+			throw new UsageError(
+				`unexpected argument: ${positionals[1]}`,
+				'The interactive shell takes no command; use: vmly run "<command>".',
+			);
+		}
+		assertNoConflicts(raw);
+		if (raw.json) {
+			throw new UsageError(
+				'--json only works with "vmly run"',
+				'Use: vmly run --json "<command>".',
+			);
+		}
+		return { kind: "shell", flags: buildFlags(raw) };
+	}
+
+	if (first === "help") {
+		return { kind: "help" };
+	}
+
+	if (first === "run") {
+		const words = positionals.slice(1);
+		const command = words.join(" ").trim();
+		if (command.length === 0) {
+			throw new UsageError("missing command", 'Example: vmly run "uname -a"');
+		}
+		assertNoConflicts(raw);
+		if (raw.ports.length > 0) {
+			throw new UsageError(
+				"--port only works with the interactive shell",
+				'Run "vmly --port 3000" (without run), or forward ports from your command.',
+			);
+		}
+		return { kind: "run", command, flags: buildFlags(raw) };
+	}
+
+	if (first === "template") {
+		const action = positionals[1];
+		if (action === "list") {
+			if (positionals.length > 2) {
+				throw new UsageError(`unexpected argument: ${positionals[2]}`, "Usage: vmly template list");
+			}
+			assertOnlyAllowed(raw, new Set(["quiet"]), '"vmly template list"');
+			return { kind: "template-list", flags: buildFlags(raw) };
+		}
+		if (action === "build") {
+			const name = positionals[2];
+			if (name === undefined) {
+				throw new UsageError("missing template name", "Usage: vmly template build <name>");
+			}
+			if (!isBuiltinTemplate(name)) {
+				throw new UsageError(`unknown template: ${name}`, `Built-in templates: ${BUILTINS}.`);
+			}
+			if (positionals.length > 3) {
+				throw new UsageError(
+					`unexpected argument: ${positionals[3]}`,
+					"Usage: vmly template build <name>",
+				);
+			}
+			assertOnlyAllowed(raw, new Set(["quiet"]), '"vmly template build"');
+			return { kind: "template-build", name, flags: buildFlags(raw) };
+		}
+		throw new UsageError(
+			action === undefined ? "missing template command" : `unknown template command: ${action}`,
+			"Usage: vmly template list | vmly template build <name>",
+		);
+	}
+
+	throw new UsageError(
+		`unknown command: ${first}`,
+		"Available commands: run, template, help. Run 'vmly --help' for usage.",
+	);
+}

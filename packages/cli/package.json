@@ -1,7 +1,7 @@
 {
 	"name": "vmly",
 	"version": "0.1.0",
-	"description": "vmly: a portable Linux machine in WebAssembly — CLI and Node SDK",
+	"description": "vmly: a portable Linux machine in WebAssembly \u2014 CLI and Node SDK",
 	"license": "MIT",
 	"type": "module",
 	"engines": {
@@ -23,8 +23,8 @@
 		"build": "tsdown",
 		"typecheck": "tsc --noEmit -p tsconfig.json",
 		"test": "node --test test/*.test.ts",
-		"test:unit": "node --test test/args.test.ts test/ui.test.ts",
-		"test:vm": "node --test test/vm.test.ts",
+		"test:unit": "node --test test/args.test.ts test/ui.test.ts test/runtime.test.ts",
+		"test:vm": "node --test --test-concurrency=1 test/vm.test.ts test/cli.test.ts",
 		"test:integration": "VMLY_TEST_NETWORK=1 node --test test/integration.test.ts"
 	},
 	"dependencies": {

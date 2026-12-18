@@ -4,6 +4,7 @@
 		"includes": [
 			"**",
 			"!**/dist",
+			"!**/.changeset",
 			"!**/node_modules",
 			"!**/.turbo",
 			"!**/.superpowers",

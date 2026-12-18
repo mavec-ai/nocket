@@ -1,9 +1,42 @@
 # Research: browser persistence and hosted Alpine (`@nocket/web`)
 
 **Date:** 2026-12-18
-**Status:** research / proposal (not implemented)
+**Status:** implemented (IndexedDB storage + bundled same-origin Alpine image)
 **Scope:** make `@nocket/web` persistent and capable of booting Alpine, without
 changing the universal `@nocket/core` API.
+
+## Outcome
+
+- **Storage:** implemented in `packages/web/src/storage.ts` with IndexedDB data
+  disks (`{ kind: "data", template: "bundled", name: "nocket.<storage>",
+  version: "v1" }`), `localStorage` metadata (`nocket:storage:<name>`), Web
+  Locks plus an in-tab held set, read-only IndexedDB probing before boot, and
+  metadata commit only after the kernel booted and the disk verified. Engine
+  fallback-to-memory logs are turned into `E_STORAGE`, so storage never
+  silently degrades. `supports.storage` is now `true`; `inspect()`/`open()`
+  mirror Node's validation and resume semantics. OPFS/worker hosting remains
+  future work.
+- **Alpine:** the engine release image is pinned in the repository at
+  `distros/alpine-0.3.0-261211-8c60aa6.erofs` (SHA-256
+  `562fe5903b78ff621cb06ba89c16a07a62eb951fbbad3a2873975a09541c28bc`) and
+  copied to `dist/alpine.erofs` next to the browser bundle. `resolveDistro(
+  "alpine")` returns `{ kind: "http", url: new URL("./alpine.erofs",
+  import.meta.url).href, sha256 }`, so `@nocket/alpine` works out of the box
+  when the package's `dist/` is served from the app's origin with **Range**
+  support (206 / `Content-Range`). This sidesteps cross-origin header issues:
+  `raw.githubusercontent.com` sends `Access-Control-Allow-Origin: *` but does
+  not expose `Content-Range`, and GitHub release assets have no CORS at all.
+  A CDN-hosted image still works through `template: { url }` if it exposes
+  `Content-Range`; moving the default image to a nocket.dev CDN later is a
+  one-constant change plus hosting the same file.
+- **Tests:** the Chrome Playwright test covers named storage persistence across
+  reload, `persist` naming/resume, snapshot/restore with storage, same-tab and
+  cross-tab lock rejection, metadata/disk/orphan errors, the engine's fallback
+  to an in-memory disk on a simulated quota failure (turned into `E_STORAGE`
+  with cleanup), Alpine boot in the browser with persistent overlay, a failed
+  first boot leaving no storage behind, and a Range-ignoring server failing with
+  an `E_TEMPLATE` hint. `syncMounts()`, `maxOutputBytes` and snapshots are
+  exercised on web too.
 
 ## What the pinned engine already provides
 

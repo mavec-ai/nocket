@@ -200,6 +200,12 @@ packages stay on disk.
 - Distro image references: `{ url: "https://…/image.erofs", sha256? }` (HTTPS
   only) or `{ path: "/…/image.erofs" }` (Node) cold-boot any erofs/ext4 image.
   `{ url }` needs no `template install` and works in the browser.
+- **In the browser (`@nocket/web`):** `@nocket/alpine` boots the copy of the same
+  image shipped next to the bundle (`dist/alpine.erofs`), read with HTTP Range
+  requests from the same origin — the static server must answer `Range` with
+  `206 Partial Content`. The browser has no network device by default
+  (`net: "auto"` = off), so `apk add` inside a browser machine needs a
+  `NetBackend` such as `wispBackend("wss://…")`.
 
 Cache location: `NOCKET_CACHE_DIR`, else `$XDG_CACHE_HOME/nocket`, else
 `~/.cache/nocket`. Distro images live in `<cache>/distros/`; named storages in
@@ -209,8 +215,10 @@ storage layout, resume rules, locking, and backup guidance.
 
 ## Storage
 
-Persistent storage is a named, sparse 4 GiB ext4 data disk created from the
-engine bundle. One storage belongs to **one template base**:
+On Node, persistent storage is a named, sparse 4 GiB ext4 data disk created from
+the engine bundle; in the browser (`@nocket/web`) it is an engine data disk kept
+in IndexedDB (see the browser bullet below). One storage belongs to **one
+template base**:
 
 - `storage: "persist"` → name `base`, `alpine` or `custom` (after the template).
 - `storage: { name: "work" }` → that name.
@@ -233,6 +241,13 @@ engine bundle. One storage belongs to **one template base**:
 - Metadata lives next to the disk: `<cache>/storage/<name>.json` (version, name,
   base, template, createdAt). A disk without metadata, metadata without a disk,
   or corrupt metadata is reported as `E_STORAGE` with a hint — never ignored.
+- **Browser (`@nocket/web`):** storages are engine data disks kept in IndexedDB
+  (`kwdisk:nocket.<name>-v1`), with metadata in `localStorage`
+  (`nocket:storage:<name>`) and an exclusive Web Lock shared across tabs. Names,
+  `persist` naming, template resume, base mismatch and in-use errors work like
+  Node (`E_STORAGE`), and there are no disk or lock files. Storage is scoped to
+  the browser origin (not shared across browsers or devices); clearing site data
+  removes it. OPFS/dedicated-worker storage is not used yet.
 
 ## Snapshots, restore and reset
 
@@ -294,21 +309,21 @@ engine bundle. One storage belongs to **one template base**:
 All API failures are `MachineError` (`isMachineError(e)`); each has `code`,
 `message`, optional `hint` and `cause`.
 
-| Code            | Meaning                                                                                                |
-| --------------- | ------------------------------------------------------------------------------------------------------ |
-| `E_UNSUPPORTED` | Engine or platform lacks a capability (missing JSPI, persistent storage on web, host paths on web, …). |
-| `E_OPTION`      | Invalid option or invalid use in the current state (e.g. machine stopped).                             |
-| `E_TEMPLATE`    | Unknown or unavailable template, distro image download failure.                                        |
-| `E_BOOT`        | Kernel boot failure.                                                                                   |
-| `E_TIMEOUT`     | Command timed out.                                                                                     |
-| `E_ABORTED`     | Aborted through an `AbortSignal`.                                                                      |
-| `E_NOT_FOUND`   | Program or file not found.                                                                             |
-| `E_IO`          | Filesystem or I/O failure.                                                                             |
-| `E_NETWORK`     | Guest server connection failure (`expose`).                                                            |
-| `E_SNAPSHOT`    | Snapshot/restore rejected (invalid bytes, disk changed, device/mount/CPU mismatch).                    |
-| `E_STORAGE`     | Named storage failure: in use, different base/template, missing or corrupt metadata/image.             |
-| `E_PATH`        | Path outside host mounts or not absolute.                                                              |
-| `E_INTERNAL`    | Unexpected error (always carries `cause`).                                                             |
+| Code            | Meaning                                                                                                          |
+| --------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `E_UNSUPPORTED` | Engine or platform lacks a capability (missing JSPI, host paths on web, browser without IndexedDB/Web Locks, …). |
+| `E_OPTION`      | Invalid option or invalid use in the current state (e.g. machine stopped).                                       |
+| `E_TEMPLATE`    | Unknown or unavailable template, distro image download failure.                                                  |
+| `E_BOOT`        | Kernel boot failure.                                                                                             |
+| `E_TIMEOUT`     | Command timed out.                                                                                               |
+| `E_ABORTED`     | Aborted through an `AbortSignal`.                                                                                |
+| `E_NOT_FOUND`   | Program or file not found.                                                                                       |
+| `E_IO`          | Filesystem or I/O failure.                                                                                       |
+| `E_NETWORK`     | Guest server connection failure (`expose`).                                                                      |
+| `E_SNAPSHOT`    | Snapshot/restore rejected (invalid bytes, disk changed, device/mount/CPU mismatch).                              |
+| `E_STORAGE`     | Named storage failure: in use, different base/template, missing or corrupt metadata/image.                       |
+| `E_PATH`        | Path outside host mounts or not absolute.                                                                        |
+| `E_INTERNAL`    | Unexpected error (always carries `cause`).                                                                       |
 
 ## CLI
 
@@ -352,15 +367,17 @@ boundary — see [Network policy](docs/guides/network-policy.md).
 
 ## Platform support
 
-| Platform               | Package                                       | Engine requirement                                          | Notes                                                                                                                                                                 |
-| ---------------------- | --------------------------------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node.js (macOS, Linux) | `@nocket/node`, `@nocket/cli`, `@nocket/core` | Node ≥ 24.20 with JSPI (tested on 24.24.0)                  | Full feature set. Windows is untested.                                                                                                                                |
-| Browsers               | `@nocket/web`                                 | Chrome/Edge 137+, Firefox 153+, Safari 27+ (iOS/iPadOS 27+) | `@nocket/base`, `{ url }` distro, `fs`, snapshots, `expose().fetch`. No `@nocket/alpine` download, persistent storage or `{ path }` yet (clear typed errors + hints). |
+| Platform               | Package                                       | Engine requirement                                          | Notes                                                                                                                                                                                                                                                                     |
+| ---------------------- | --------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node.js (macOS, Linux) | `@nocket/node`, `@nocket/cli`, `@nocket/core` | Node ≥ 24.20 with JSPI (tested on 24.24.0)                  | Full feature set. Windows is untested.                                                                                                                                                                                                                                    |
+| Browsers               | `@nocket/web`                                 | Chrome/Edge 137+, Firefox 153+, Safari 27+ (iOS/iPadOS 27+) | `@nocket/base`, bundled `@nocket/alpine` (Range-capable static host), `{ url }` distro, IndexedDB persistent storage (Web Locks), `fs`, snapshots, `expose().fetch`, policy/custom `NetBackend`. No host sockets, `{ path }`, OPFS storage or browser network by default. |
 
 Known limits inherited from the engine: no IPv6; no inbound connections except
 through `expose()`; CPU-heavy work (e.g. video transcoding) is much slower than
 native because user code is emulated; FP/AdvSIMD floating point runs in the
-interpreter.
+interpreter. In the browser the default Alpine image lives next to the bundle
+and needs a Range-capable static server; guest networking is off unless a
+`NetBackend` is supplied.
 
 ## Roadmap
 
@@ -370,9 +387,10 @@ interpreter.
   signal-safe interactive shell; hardened policy binding; fresh review fixes;
   packages split into `@nocket/node` (Node SDK + runtime) and `@nocket/cli` (CLI),
   published on npm.
-- **M2 next — Android & browser persistence:** Kotlin library, headless WebView
-  host with COOP/COEP, native socket `NetBackend` over a bridge, lifecycle
-  snapshot/resume, IndexedDB/OPFS storage.
+- **M2 next — Browser parity & Android:** browser persistent storage
+  (IndexedDB + Web Locks) and bundled Alpine image in `@nocket/web` (implemented);
+  OPFS/dedicated-worker kernel host, Kotlin library, headless WebView host with
+  COOP/COEP, native socket `NetBackend` over a bridge, lifecycle snapshot/resume.
 - **M3 — iOS:** Swift Package (`WKWebView`, `WKURLSchemeHandler`,
   `Network.framework` backend).
 - **M4 — Extensions & wrappers:** community templates, plugin API, desktop
@@ -384,7 +402,8 @@ interpreter.
 packages/core   @nocket/core   universal Machine API, errors, templates, policy, fs, storage contract
 packages/node   @nocket/node   Node runtime + Node SDK (Node SDK API; runtime helpers at ./runtime)
 packages/cli    @nocket/cli    nocket CLI (args, UI, shell/run/template; depends on @nocket/node)
-packages/web    @nocket/web    browser runtime, self-contained bundle + unkernel.wasm
+packages/web    @nocket/web    browser runtime, storage, bundle + unkernel.wasm + alpine.erofs
+distros/                     pinned Alpine distro image copied into @nocket/web's dist
 examples/                    node.mjs, web.html
 docs/guides/                 sandbox, persistence, network policy recipes
 docs/RELEASING.md            Changesets + npm trusted publishing

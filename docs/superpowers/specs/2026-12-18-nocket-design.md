@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-18
 **Status:** Approved (M1 and M2 implemented — 0.2.0)
-**Repo:** `mavec-ai/nocket` · **npm:** `nocket`, `@nocket/core`, `@nocket/web`
+**Repo:** `mavec-ai/nocket` · **npm:** `@nocket/node`, `@nocket/cli`, `@nocket/core`, `@nocket/web`
 
 ## 1. Intent
 
@@ -42,8 +42,8 @@ everything else an extension._
 - IPv6, inbound connections, Windows-specific testing.
 - Built-in package recipes (`python-node`, `ffmpeg`, …), template snapshot caches and
   package markers — removed in 0.2.0.
-- Persistent browser storage and browser download of `@nocket/alpine` (next milestone).
-- Native mobile shells (M2/M3): Android library, iOS Swift Package, RN, Flutter.
+- OPFS/dedicated-worker browser storage, host sockets in the browser, and native mobile
+  shells (M2/M3: Android library, iOS Swift Package, RN, Flutter).
 
 ## 4. Anti-goals
 
@@ -131,7 +131,7 @@ Only downward dependencies. `@nocket/core` imports only universal exports and ty
 | `packages/core` | `@nocket/core` | Universal `Machine` implementation, error model, official templates, storage & runtime contracts, policy, fs API. Runtime dependency: `unkernel` only.                      |
 | `packages/node` | `@nocket/node` | Node runtime adapter (storage disks/locks, distro cache, host endpoints) + Node SDK entry (`Machine`). Runtime factory and template helpers live at `@nocket/node/runtime`. |
 | `packages/cli`  | `@nocket/cli`  | `nocket` binary (`shell`, `run`, `template`): args, UI, terminal handling. Depends on `@nocket/node`; no runtime/storage/socket logic of its own.                           |
-| `packages/web`  | `@nocket/web`  | Browser runtime adapter, browser entry, self-contained browser bundle + `unkernel.wasm`.                                                                                    |
+| `packages/web`  | `@nocket/web`  | Browser runtime adapter, browser entry (IndexedDB storage + Web Locks), self-contained browser bundle + `unkernel.wasm` + `alpine.erofs`.                                   |
 
 Deliberately **not** created: `types`, `utils`, `config`, `templates`, `headless`,
 or per-adapter packages. The CLI is a thin package over the Node SDK because the
@@ -205,10 +205,10 @@ Unknown boot options and unknown `storage`/template-reference fields are rejecte
 Nocket ships **exactly two official templates** (single source of truth in
 `packages/core/src/templates.ts`):
 
-| Name             | Alias    | Base   | What it is                                                                                              |
-| ---------------- | -------- | ------ | ------------------------------------------------------------------------------------------------------- |
-| `@nocket/base`   | `base`   | base   | Base shell: busybox and unkernel's guest tools, no distro image. Instant and offline.                   |
-| `@nocket/alpine` | `alpine` | alpine | Alpine Linux 3.24 from the engine's distro image, with `apk`. Image downloaded/verified once (~2.5 MB). |
+| Name             | Alias    | Base   | What it is                                                                                                                                                                                   |
+| ---------------- | -------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@nocket/base`   | `base`   | base   | Base shell: busybox and unkernel's guest tools, no distro image. Instant and offline.                                                                                                        |
+| `@nocket/alpine` | `alpine` | alpine | Alpine Linux 3.24 from the engine's distro image, with `apk`. On Node the image is downloaded/verified once (~4 MB); in the browser it is shipped next to the bundle as `dist/alpine.erofs`. |
 
 - Aliases are canonicalized at validation: `validateTemplateRef("alpine")` →
   `"@nocket/alpine"`. Unknown names fail with `E_TEMPLATE` listing the official names.
@@ -223,6 +223,14 @@ Nocket ships **exactly two official templates** (single source of truth in
   (`fetchDistro` in the Node runtime, cached under `<cache>/distros/<tag>/alpine.erofs`
   with `.verified` and `<tag>/distros.json`). Progress `download` details:
   total/percent, then `"cached"` or `"downloaded"`.
+- Browser (`@nocket/web`): the unmodified engine release image is pinned at
+  `distros/alpine-<engineVersion>.erofs` (SHA-256 recorded in the web runtime) and copied
+  to `dist/alpine.erofs` at build time. `resolveDistro("alpine")` returns
+  `{ kind: "http", url: new URL("./alpine.erofs", import.meta.url).href, sha256 }`; the
+  engine reads it with HTTP Range requests from the same origin, so the static host must
+  answer `Range` with `206` and `Content-Range` (cross-origin images additionally need
+  CORS exposing `Content-Range`). No download progress events are emitted for the lazy
+  image. Guest networking is off by default on web, so `apk add` needs a `NetBackend`.
 - Distro image references: `{ url, sha256? }` — HTTPS only, optional SHA-256, works in
   the browser — or `{ path }` — Node only, validated by the Node runtime. Both are
   cold boots with no packages and `info.template === "custom"`; their storage base is
@@ -296,8 +304,18 @@ bundle (`datadisk` template via `createImageFromKwsparse`). Layout in the Node r
 - Base shell: the data disk is mounted at `/data` (writable by root; default user via
   `sudo`). Alpine: the data disk also carries the root overlay under
   `/data/distros/alpine/`, so installed packages persist.
-- Web: no persistent storage yet (`supports.storage === false`, `runtime.storage`
-  undefined); `"persist"`/`{ name }` fail with `E_UNSUPPORTED` before booting.
+- **Browser (`@nocket/web`):** `supports.storage === true`; storages use the engine's
+  IndexedDB data disk (`{ kind: "data", template: "bundled", name: "nocket.<name>",
+  version: "v1" }`, database `kwdisk:nocket.<name>-v1`), metadata in `localStorage`
+  under `nocket:storage:<name>` (same version/name/base/template/createdAt schema), and
+  a Web Lock plus an in-tab held set as the exclusive lock (released on `stop()` or tab
+  close). `inspect()`/`open()` probe the IndexedDB metadata read-only without creating
+  it and apply the same missing/orphan/corrupt/mismatch/in-use `E_STORAGE` rules. A new
+  storage's metadata is committed only after the kernel booted and the disk verified;
+  failed first boots delete the partial database and leave no metadata. Engine
+  fallback-to-memory log lines are turned into `E_STORAGE` instead of silently degrading.
+  Storage is scoped to the browser origin; no files or lock files exist; OPFS and
+  dedicated-worker kernels are not used yet.
 
 ### 7.5 Snapshots, restore, reset, stop
 
@@ -457,21 +475,24 @@ error exit 2 with hint.
 `@nocket/web` exports `Machine`, `MachineError`, `isMachineError`, `OFFICIAL_TEMPLATES`,
 `officialTemplate`, types and re-exports `MemoryFs`, `wispBackend`, `fetchRoutes` for
 convenience. Browser support: JSPI required (Chrome/Edge 137+, Firefox 153+, Safari
-27+). `Machine.boot()` boots the base shell inline. `template: { url }` cold-boots a
-hosted distro image. Ephemeral storage, snapshots, `/work` `MemoryFs`,
-`expose().fetch`, policy and custom net backends work; `@nocket/alpine` (no hosted image:
-`E_TEMPLATE` hint suggests `{ url }` or `@nocket/base`) and persistent storage
-(`E_UNSUPPORTED` before boot) are rejected with hints (M2 next). Host image `{ path }`
-is rejected by the web runtime with `E_UNSUPPORTED`. The build emits
-`dist/index.mjs` (with chunks, `unkernel` inlined) plus `dist/unkernel.wasm` next to
-it; browser usage is one module import from `dist/`.
+27+). `Machine.boot()` boots the base shell inline. `@nocket/alpine` boots the bundled
+same-origin image (`dist/alpine.erofs`, Range requests required); `template: { url }`
+cold-boots a hosted distro image, and image load failures map to `E_TEMPLATE` with a
+Range/CORS hint (`BootError` stage/`distro:` failures are recognized; other boot errors
+keep their normal mapping). Persistent storage (IndexedDB + Web Locks), snapshots,
+`/work` `MemoryFs`, `syncMounts`, `exec` (`maxOutputBytes`, timeout/abort), `spawn`,
+`shell`, `expose().fetch`, policy and custom net backends work; browser `net: "auto"`
+is off (pass a `NetBackend` for guest network). Host image `{ path }` is rejected by
+the web runtime with `E_UNSUPPORTED`. The build emits `dist/index.mjs` (with chunks,
+`unkernel` inlined) plus `dist/unkernel.wasm` and `dist/alpine.erofs` next to it;
+browser usage is one module import from `dist/`.
 
 ### 7.12 Tooling & repository
 
 - Bun workspaces (package manager), Turborepo (task graph + cache), Changesets
   (lockstep versions), Biome (format + lint), TypeScript 5.9.3 (types; TS 7 triggers a
   tsdown experimental warning), tsdown (bundles and declarations; web bundle inlines
-  `unkernel` and copies `unkernel.wasm`).
+  `unkernel` and copies `unkernel.wasm` and `alpine.erofs` from `distros/`).
 - Node >= 24.20 for runtime and tests (`.nvmrc` 24.24.0); tests run with `node --test`
   directly on TypeScript sources (erasable syntax only).
 - Repo layout:
@@ -482,6 +503,7 @@ packages/core   @nocket/core    src/ test/
 packages/node   @nocket/node    src/ test/
 packages/cli    @nocket/cli     src/ test/
 packages/web    @nocket/web     src/ test/ scripts/
+distros/        alpine-<engine>.erofs (source image copied into @nocket/web/dist)
 examples/       node.mjs (after build) · web.html
 docs/           superpowers/specs · superpowers/plans
 .github/workflows/ci.yml
@@ -506,9 +528,11 @@ docs/           superpowers/specs · superpowers/plans
   `run`; signal-safe interactive shell; policy SNI/Host binding; managed net backend
   facade; fresh review fixes; packages split into `@nocket/node` (Node SDK + runtime)
   and `@nocket/cli`, published on npm alongside `@nocket/core` and `@nocket/web`.
-- **M2 next — Android & browser persistence:** Kotlin library, headless WebView host
+- **M2 next — Browser parity & Android:** IndexedDB persistent storage (Web Locks,
+  metadata) and bundled same-origin Alpine image in `@nocket/web` are implemented;
+  remaining: OPFS/dedicated-worker kernel host, Kotlin library, headless WebView host
   with COOP/COEP, native socket `NetBackend` over a socket bridge, lifecycle
-  snapshot/resume, IndexedDB/OPFS storage, hosted Alpine image for the browser.
+  snapshot/resume.
 - **M3 — iOS:** Swift Package (`WKWebView`, `WKURLSchemeHandler`, `Network.framework`
   backend).
 - **M4 — Extensions & wrappers:** community templates under `@user/*`, plugin API,
@@ -519,11 +543,17 @@ docs/           superpowers/specs · superpowers/plans
 
 - Engine API drift: pinning protects us; upgrades are explicit tasks with the
   integration suite as the gate.
-- `@nocket/alpine` depends on downloading the engine's distro image from its release
-  location on first use; `nocket template install @nocket/alpine` pre-fetches it, and
-  `{ url, sha256 }` / `{ path }` allow self-hosted images.
+- `@nocket/alpine` depends on the engine's distro image: Node downloads it from the
+  release location on first use (`nocket template install @nocket/alpine` pre-fetches
+  it), the browser ships a pinned copy in `@nocket/web`'s `dist/alpine.erofs` (Range
+  requests required), and `{ url, sha256 }` / `{ path }` allow self-hosted images. If
+  engine or host constraints require it, the browser default can move to a CDN URL by
+  changing one constant and hosting the same verified file.
 - Storage metadata is a versioned on-disk format (`version: 1`); future format changes
   must migrate or reject cleanly (never silently reinterpret).
-- Web has no persistent storage or Alpine download yet; it rejects both with typed
-  errors and hints until the next milestone.
+- Browser storage is IndexedDB-inline and origin-scoped; OPFS/worker storage, cross-tab
+  coordination beyond Web Locks and backup/export of browser storages are future work.
+- The browser bundle carries `alpine.erofs` (~4 MB), which requires a Range-capable
+  static host; servers that ignore `Range` fail Alpine boot with a typed `E_TEMPLATE`
+  hint. `@nocket/base` needs no image.
 - Native shells are honestly out of current scope.

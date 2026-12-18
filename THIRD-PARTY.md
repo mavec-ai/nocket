@@ -24,7 +24,18 @@ alongside the release that ships it.
 
 ## Alpine Linux
 
-Distro images (`alpine.erofs`, downloaded on demand by `fetchDistro("alpine")`) are
-built by the unkernel project from Alpine Linux 3.24 packages and carry their licenses
-(GPL-2.0 and others). Source packages are available from https://alpinelinux.org and
-https://git.alpinelinux.org.
+Distro images (`alpine.erofs`, downloaded on demand by `fetchDistro("alpine")` on Node)
+are built by the unkernel project from Alpine Linux 3.24 packages and carry their
+licenses (GPL-2.0 and others). Source packages are available from
+https://alpinelinux.org and https://git.alpinelinux.org.
+
+The repository also carries an unmodified copy of the engine release's Alpine image at
+`distros/alpine-0.3.0-261211-8c60aa6.erofs` (SHA-256
+`562fe5903b78ff621cb06ba89c16a07a62eb951fbbad3a2873975a09541c28bc`). The `@nocket/web`
+package redistributes it as `dist/alpine.erofs` so browsers can boot `@nocket/alpine`
+from the same origin as the bundle. It is built from the same Alpine Linux 3.24
+packages (and their licenses) by unkernel's distro build (`guest/build.sh distro`,
+described in its README's "Adding a distro" section at
+https://github.com/pithings/unkernel); the unmodified build output, packages and
+licenses are those of the unkernel release `v0.3.0-261211-8c60aa6` (see the GPL source
+offer above and https://alpinelinux.org).

@@ -1,9 +1,9 @@
 /**
- * Command-line argument parsing for `vmly`. Pure and testable: no process
+ * Command-line argument parsing for `nocket`. Pure and testable: no process
  * access, only argv in and a Command or UsageError out.
  */
 
-import { BUILTIN_TEMPLATES } from "@vmly/core";
+import { OFFICIAL_TEMPLATES, type OfficialTemplateName, officialTemplate } from "@nocket/core";
 
 export interface GlobalFlags {
 	template?: string;
@@ -24,7 +24,8 @@ export type Command =
 	| { kind: "shell"; flags: GlobalFlags }
 	| { kind: "run"; command: string; flags: GlobalFlags }
 	| { kind: "template-list"; flags: GlobalFlags }
-	| { kind: "template-build"; name: string; flags: GlobalFlags };
+	| { kind: "template-install"; name: OfficialTemplateName; flags: GlobalFlags }
+	| { kind: "template-remove"; name: OfficialTemplateName; flags: GlobalFlags };
 
 export class UsageError extends Error {
 	readonly hint: string | undefined;
@@ -41,41 +42,49 @@ export class UsageError extends Error {
 const MEMORY_RANGE = { min: 64, max: 65536 };
 const CPU_RANGE = { min: 1, max: 16 };
 const STORAGE_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
-const BUILTINS = BUILTIN_TEMPLATES.map((recipe) => recipe.name).join(", ");
+const BUILTINS = OFFICIAL_TEMPLATES.map((template) => template.name).join(", ");
 
-export const HELP_TEXT = `vmly — a portable Linux machine in WebAssembly
+export const HELP_TEXT = `nocket — a portable Linux machine in WebAssembly
 
 Usage:
-  vmly [options]                       interactive Linux shell (Ctrl-] to quit)
-  vmly run [options] "<command>"       run one command, stream its output, exit with its code
-  vmly template list                   list built-in templates
-  vmly template build <name>           prebuild/cache a template (warms the snapshot cache)
-  vmly --help | --version
+  nocket [options]                       interactive Linux shell (Ctrl-] to quit)
+  nocket run [options] "<command>"       run one command, stream its output, exit with its code
+  nocket template list                   list official templates and install status
+  nocket template install <name>         download what a template needs (the alpine image)
+  nocket template remove <name>          remove downloaded template artifacts
+  nocket --help | --version
+
+Templates:
+  @nocket/base (alias: base)             base shell, built in (default)
+  @nocket/alpine (alias: alpine)         Alpine Linux 3.24 with apk
+  Install packages inside the machine, for example:
+    /etc/kw-apk-enable                 add Alpine's community repository (npm, ffmpeg, …)
+    sudo apk add python3 nodejs npm    or: sudo apk add ffmpeg
 
 Options:
-  -t, --template <name>   base (default), alpine, python-node, ffmpeg
+  -t, --template <name>   @nocket/base (default) or @nocket/alpine; aliases: base, alpine
       --memory <MiB>      guest memory, 64–65536 (default 512)
       --cpus <n>          guest CPUs, 1–16 (default 1)
-      --storage <name>    keep changes in a persistent data disk
+      --storage <name>    keep changes in a named persistent disk (resumes its template)
       --ephemeral         force ephemeral storage (default)
       --workdir <dir>     host folder mounted at /work (default: current directory)
       --no-net            boot without network access
       --port <port>       expose a guest TCP port on 127.0.0.1 (interactive shell, repeatable)
-      --json              print {"stdout","stderr","exitCode","signal"} (vmly run)
+      --json              print {"stdout","stderr","exitCode","signal"} (nocket run)
   -q, --quiet             hide banner and progress
   -h, --help              show this help
   -v, --version           print the version
 
 Notes:
   The working directory is mounted at /work and commands start there.
-  Interactive shells and runs are ephemeral unless --storage <name> is given.
-  Recipe templates (python-node, ffmpeg) install packages on first use (network
-  required) and are cached afterwards.
+  Runs are ephemeral unless --storage <name> is given. A storage belongs to one
+  template base; --storage <name> without --template resumes the stored template.
+  @nocket/alpine is downloaded on first use (or with: nocket template install @nocket/alpine).
 
 Examples:
-  vmly run "uname -a"
-  vmly run --template python-node "python3 -c 'print(6 * 7)'"
-  vmly --template python-node --storage work
+  nocket run "uname -a"
+  nocket run --template @nocket/alpine "cat /etc/os-release | head -1"
+  nocket template install @nocket/alpine && nocket --template alpine --storage work
 `;
 
 interface RawFlags {
@@ -93,7 +102,7 @@ interface RawFlags {
 
 function nonEmpty(flag: string, value: string): string {
 	if (value.length === 0) {
-		throw new UsageError(`${flag} needs a value`, "Run 'vmly --help' for usage.");
+		throw new UsageError(`${flag} needs a value`, "Run 'nocket --help' for usage.");
 	}
 	return value;
 }
@@ -199,7 +208,7 @@ function assertOnlyAllowed(raw: RawFlags, allowed: Set<keyof RawFlags>, commandN
 		if (!allowed.has(key)) {
 			throw new UsageError(
 				`${flagName[key]} is not supported for ${commandName}`,
-				"Run 'vmly --help' for usage.",
+				"Run 'nocket --help' for usage.",
 			);
 		}
 	}
@@ -222,7 +231,7 @@ export function parseArgs(argv: string[]): Command {
 	const nextValue = (index: number, flag: string): { value: string; nextIndex: number } => {
 		const next = argv[index + 1];
 		if (next === undefined) {
-			throw new UsageError(`${flag} needs a value`, "Run 'vmly --help' for usage.");
+			throw new UsageError(`${flag} needs a value`, "Run 'nocket --help' for usage.");
 		}
 		return { value: next, nextIndex: index + 1 };
 	};
@@ -257,7 +266,7 @@ export function parseArgs(argv: string[]): Command {
 			};
 			const rejectInline = (): void => {
 				if (inline !== undefined) {
-					throw new UsageError(`${name} does not take a value`, "Run 'vmly --help' for usage.");
+					throw new UsageError(`${name} does not take a value`, "Run 'nocket --help' for usage.");
 				}
 			};
 			switch (name) {
@@ -296,7 +305,7 @@ export function parseArgs(argv: string[]): Command {
 					raw.quiet = true;
 					break;
 				default:
-					throw new UsageError(`unknown option: ${name}`, "Run 'vmly --help' to list options.");
+					throw new UsageError(`unknown option: ${name}`, "Run 'nocket --help' to list options.");
 			}
 			continue;
 		}
@@ -308,7 +317,7 @@ export function parseArgs(argv: string[]): Command {
 			} else if (token === "-q") {
 				raw.quiet = true;
 			} else {
-				throw new UsageError(`unknown option: ${token}`, "Run 'vmly --help' to list options.");
+				throw new UsageError(`unknown option: ${token}`, "Run 'nocket --help' to list options.");
 			}
 			continue;
 		}
@@ -320,14 +329,14 @@ export function parseArgs(argv: string[]): Command {
 		if (first === "shell" && positionals.length > 1) {
 			throw new UsageError(
 				`unexpected argument: ${positionals[1]}`,
-				'The interactive shell takes no command; use: vmly run "<command>".',
+				'The interactive shell takes no command; use: nocket run "<command>".',
 			);
 		}
 		assertNoConflicts(raw);
 		if (raw.json) {
 			throw new UsageError(
-				'--json only works with "vmly run"',
-				'Use: vmly run --json "<command>".',
+				'--json only works with "nocket run"',
+				'Use: nocket run --json "<command>".',
 			);
 		}
 		return { kind: "shell", flags: buildFlags(raw) };
@@ -341,13 +350,13 @@ export function parseArgs(argv: string[]): Command {
 		const words = positionals.slice(1);
 		const command = words.join(" ").trim();
 		if (command.length === 0) {
-			throw new UsageError("missing command", 'Example: vmly run "uname -a"');
+			throw new UsageError("missing command", 'Example: nocket run "uname -a"');
 		}
 		assertNoConflicts(raw);
 		if (raw.ports.length > 0) {
 			throw new UsageError(
 				"--port only works with the interactive shell",
-				'Run "vmly --port 3000" (without run), or forward ports from your command.',
+				'Run "nocket --port 3000" (without run), or forward ports from your command.',
 			);
 		}
 		return { kind: "run", command, flags: buildFlags(raw) };
@@ -357,36 +366,47 @@ export function parseArgs(argv: string[]): Command {
 		const action = positionals[1];
 		if (action === "list") {
 			if (positionals.length > 2) {
-				throw new UsageError(`unexpected argument: ${positionals[2]}`, "Usage: vmly template list");
+				throw new UsageError(
+					`unexpected argument: ${positionals[2]}`,
+					"Usage: nocket template list",
+				);
 			}
-			assertOnlyAllowed(raw, new Set(["quiet"]), '"vmly template list"');
+			assertOnlyAllowed(raw, new Set(["quiet"]), '"nocket template list"');
 			return { kind: "template-list", flags: buildFlags(raw) };
 		}
-		if (action === "build") {
+		if (action === "install" || action === "remove") {
 			const name = positionals[2];
 			if (name === undefined) {
-				throw new UsageError("missing template name", "Usage: vmly template build <name>");
+				throw new UsageError("missing template name", `Usage: nocket template ${action} <name>`);
 			}
-			if (!BUILTIN_TEMPLATES.some((recipe) => recipe.name === name)) {
-				throw new UsageError(`unknown template: ${name}`, `Built-in templates: ${BUILTINS}.`);
+			const template = officialTemplate(name);
+			if (template === undefined) {
+				throw new UsageError(
+					`unknown template: ${name}`,
+					`Official templates: ${BUILTINS} (aliases: base, alpine).`,
+				);
 			}
 			if (positionals.length > 3) {
 				throw new UsageError(
 					`unexpected argument: ${positionals[3]}`,
-					"Usage: vmly template build <name>",
+					`Usage: nocket template ${action} <name>`,
 				);
 			}
-			assertOnlyAllowed(raw, new Set(["quiet"]), '"vmly template build"');
-			return { kind: "template-build", name, flags: buildFlags(raw) };
+			assertOnlyAllowed(raw, new Set(["quiet"]), `"nocket template ${action}"`);
+			return {
+				kind: action === "install" ? "template-install" : "template-remove",
+				name: template.name,
+				flags: buildFlags(raw),
+			};
 		}
 		throw new UsageError(
 			action === undefined ? "missing template command" : `unknown template command: ${action}`,
-			"Usage: vmly template list | vmly template build <name>",
+			"Usage: nocket template list | install <name> | remove <name>",
 		);
 	}
 
 	throw new UsageError(
 		`unknown command: ${first}`,
-		"Available commands: run, template, help. Run 'vmly --help' for usage.",
+		"Available commands: run, template, help. Run 'nocket --help' for usage.",
 	);
 }

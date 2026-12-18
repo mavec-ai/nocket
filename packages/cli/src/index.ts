@@ -1,26 +1,25 @@
 /**
- * vmly — the Node SDK: a portable Linux machine in WebAssembly.
+ * nocket — the Node SDK: a portable Linux machine in WebAssembly.
  *
  * ```ts
- * import { Machine } from "vmly";
+ * import { Machine } from "nocket";
  * const vm = await Machine.boot();
  * const { stdout } = await vm.exec("uname -a");
  * await vm.stop();
  * ```
  */
 
-import type { Machine as MachineInstance } from "@vmly/core";
-import { createVmly } from "@vmly/core";
+import type { Machine as MachineInstance } from "@nocket/core";
+import { createNocket } from "@nocket/core";
 import { createNodeRuntime } from "./runtime.ts";
 
-const vmly = createVmly(createNodeRuntime());
+const nocket = createNocket(createNodeRuntime());
 
 /** Boot, control and stop a Linux machine (`await Machine.boot()`). */
-export const Machine = vmly.Machine;
+export const Machine = nocket.Machine;
 export type Machine = MachineInstance;
 export type {
 	BootOptions,
-	BuiltinTemplate,
 	Endpoint,
 	ExecOptions,
 	ExecResult,
@@ -34,20 +33,22 @@ export type {
 	MachineState,
 	NetworkPolicy,
 	NetworkPolicyRule,
+	OfficialTemplate,
+	OfficialTemplateName,
 	Process,
 	ProgressEvent,
 	ProgressStage,
-	Recipe,
-	RecipeStep,
 	RunOptions,
 	ShellOptions,
 	Snapshot,
 	SpawnOptions,
 	StorageOption,
+	TemplateAlias,
+	TemplateBase,
 	TemplatePathRef,
 	TemplateRef,
 	TemplateUrlRef,
 	Terminal,
-} from "@vmly/core";
-export { BUILTIN_TEMPLATES, isMachineError, MachineError } from "@vmly/core";
+} from "@nocket/core";
+export { isMachineError, MachineError, OFFICIAL_TEMPLATES, officialTemplate } from "@nocket/core";
 export { MemoryFs } from "unkernel";

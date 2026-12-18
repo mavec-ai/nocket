@@ -1,28 +1,35 @@
 /**
- * @vmly/core — the universal vmly API: a portable Linux machine in WebAssembly.
+ * @nocket/core — the universal nocket API: a portable Linux machine in WebAssembly.
  *
- * Platform packages (`vmly` for Node, `@vmly/web` for browsers) create a
+ * Platform packages (`nocket` for Node, `@nocket/web` for browsers) create a
  * `Machine` class bound to their runtime:
  *
  * ```ts
- * import { createVmly } from "@vmly/core";
- * const { Machine } = createVmly(runtime);
+ * import { createNocket } from "@nocket/core";
+ * const { Machine } = createNocket(runtime);
  * ```
  */
 
 export type { MachineErrorCode, MachineErrorOptions } from "./errors.ts";
 export { isMachineError, MachineError } from "./errors.ts";
-export { createVmly } from "./machine.ts";
-export type { BuiltinTemplate, Recipe, RecipeStep } from "./recipes.ts";
-export { BUILTIN_TEMPLATES } from "./recipes.ts";
+export { createNocket } from "./machine.ts";
 export type {
 	Runtime,
 	RuntimeDownloadProgress,
 	RuntimeEndpointTarget,
 	RuntimeStorage,
+	RuntimeStorageLease,
 	RuntimeSupports,
-	TemplateSnapshotStore,
+	StorageCreate,
+	StorageMetadata,
 } from "./runtime.ts";
+export type {
+	OfficialTemplate,
+	OfficialTemplateName,
+	TemplateAlias,
+	TemplateBase,
+} from "./templates.ts";
+export { OFFICIAL_TEMPLATES, officialTemplate } from "./templates.ts";
 export type {
 	BootOptions,
 	Endpoint,

@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BootError, type CreateKernelOptions } from "unkernel";
-import { createVmly, MachineError, type ProgressEvent } from "../src/index.ts";
+import { createNocket, MachineError, type ProgressEvent } from "../src/index.ts";
 import { STOP_GRACE_MS } from "../src/machine.ts";
-import { getRecipe } from "../src/recipes.ts";
-import { recipeCacheKey } from "../src/template.ts";
 import {
 	encodedFakeSnapshot,
 	FakeKernel,
@@ -33,7 +31,7 @@ async function rejectsWith(
 
 test("snapshot() stops the machine, encodes state and reports its metadata", async () => {
 	const runtime = new FakeRuntime();
-	const { Machine } = createVmly(runtime);
+	const { Machine } = createNocket(runtime);
 	const vm = await Machine.boot({ memoryMiB: 1024, cpus: 2 });
 	const kernel = runtime.kernels[0] as FakeKernel;
 	const snap = await vm.snapshot();
@@ -49,10 +47,10 @@ test("snapshot() stops the machine, encodes state and reports its metadata", asy
 	assert.equal(kernel.stopCalls, 0, "snapshot({ stop: true }) does not force-stop");
 });
 
-test("snapshot() failures map to E_SNAPSHOT and leave the machine running", async () => {
+test("snapshot() failures map to E_SNAPSHOT and leave the machine running with its lease", async () => {
 	const runtime = new FakeRuntime();
-	const { Machine } = createVmly(runtime);
-	const vm = await Machine.boot();
+	const { Machine } = createNocket(runtime);
+	const vm = await Machine.boot({ storage: { name: "work" } });
 	const kernel = runtime.kernels[0] as FakeKernel;
 	kernel.snapshotHandler = () =>
 		Promise.reject(
@@ -64,12 +62,16 @@ test("snapshot() failures map to E_SNAPSHOT and leave the machine running", asyn
 	assert.match(error.hint ?? "", /in-memory disks/);
 	assert.equal(vm.state, "running");
 	assert.equal(kernel.exitedSettled, false);
+	assert.equal(runtime.leases[0]?.released, false, "the lease is kept when snapshot fails");
+	assert.equal(runtime.activeLeaseNames.has("work"), true);
 	await vm.exec("echo still-alive");
+	await vm.stop();
+	assert.equal(runtime.leases[0]?.released, true);
 });
 
 test("restore() resumes from a Snapshot or its bytes with the same devices and mounts", async () => {
 	const runtime = new FakeRuntime();
-	const { Machine } = createVmly(runtime);
+	const { Machine } = createNocket(runtime);
 	const vm = await Machine.boot({ template: "alpine", memoryMiB: 1024, cpus: 2 });
 	const first = runtime.kernels[0] as FakeKernel;
 	const snap = await vm.snapshot();
@@ -97,20 +99,124 @@ test("restore() resumes from a Snapshot or its bytes with the same devices and m
 	assert.ok(third.options.restore !== undefined);
 });
 
-test("restore() reuses persistent storage disks without re-preparing them", async () => {
+test("restore() reacquires the storage lease and reopens the same disk", async () => {
 	const runtime = new FakeRuntime();
-	const { Machine } = createVmly(runtime);
-	const vm = await Machine.boot({ storage: { name: "work" } });
+	const { Machine } = createNocket(runtime);
+	const vm = await Machine.boot({ template: "alpine", storage: { name: "work" } });
+	assert.equal(runtime.leases.length, 1);
 	const snap = await vm.snapshot();
+	assert.equal(runtime.leases[0]?.released, true, "snapshot releases the storage lease");
+	assert.equal(runtime.activeLeaseNames.size, 0);
 	await vm.restore(snap);
-	assert.deepEqual(runtime.storagePrepareCalls, ["work"]);
+	assert.equal(runtime.leases.length, 2);
+	assert.equal(runtime.leases[1]?.released, false);
+	assert.equal(runtime.activeLeaseNames.has("work"), true);
+	assert.deepEqual(
+		runtime.storageCalls.map((call) => [call.op, call.name]),
+		[
+			["open", "work"],
+			["open", "work"],
+		],
+	);
+	assert.deepEqual(runtime.storageCalls[1]?.create, {
+		base: "alpine",
+		template: "@nocket/alpine",
+	});
 	const restoreOptions = runtime.createKernelOptions[1] as CreateKernelOptions;
 	assert.deepEqual(restoreOptions.disks, [{ kind: "file", path: "/fake/storage/work.img" }]);
+	assert.equal(restoreOptions.distro, "/fake/alpine.erofs");
+	assert.equal(runtime.storageRecords.size, 1);
+	await vm.stop();
+	assert.equal(runtime.leases[1]?.released, true);
+});
+
+test("restore() surfaces E_STORAGE when the storage is in use, without leaking leases", async () => {
+	const runtime = new FakeRuntime();
+	const { Machine } = createNocket(runtime);
+	const vm = await Machine.boot({ template: "alpine", storage: { name: "work" } });
+	const snap = await vm.snapshot();
+	runtime.lockedByOther.add("work");
+	const error = await rejectsWith(vm.restore(snap), "E_STORAGE", /in use/);
+	assert.match(error.hint ?? "", /another storage name/);
+	assert.equal(vm.state, "stopped");
+	assert.equal(runtime.kernels.length, 1, "no kernel is created when the storage cannot be opened");
+	assert.equal(runtime.leases.length, 1);
+	assert.equal(runtime.activeLeaseNames.size, 0);
+});
+
+test("restore() releases the reacquired lease when building the network backend throws", async () => {
+	const runtime = new FakeRuntime();
+	const { Machine } = createNocket(runtime);
+	const vm = await Machine.boot({ template: "alpine", storage: { name: "work" } });
+	const snap = await vm.snapshot();
+	runtime.defaultNet = () => {
+		throw new Error("network backend exploded");
+	};
+	const error = await rejectsWith(vm.restore(snap), "E_INTERNAL", /network backend exploded/);
+	assert.ok(error.cause instanceof Error);
+	assert.equal(vm.state, "stopped");
+	assert.equal(runtime.kernels.length, 1, "no kernel is created when the backend cannot be built");
+	assert.equal(runtime.leases.length, 2);
+	assert.equal(runtime.leases[1]?.released, true);
+	assert.equal(runtime.activeLeaseNames.size, 0);
+});
+
+test("restore() releases the reacquired lease when the kernel cannot be created", async () => {
+	const runtime = new FakeRuntime();
+	const { Machine } = createNocket(runtime);
+	const vm = await Machine.boot({ template: "alpine", storage: { name: "work" } });
+	const snap = await vm.snapshot();
+	runtime.kernelFactory = () => {
+		throw new BootError("boot", "snapshot has a different device set");
+	};
+	await rejectsWith(vm.restore(snap), "E_SNAPSHOT", /different device set/);
+	assert.equal(runtime.leases.length, 2);
+	assert.equal(runtime.leases[1]?.released, true);
+	assert.equal(runtime.activeLeaseNames.size, 0);
+	assert.equal(vm.state, "stopped");
+});
+
+test("a guest exit releases the storage lease", async () => {
+	const runtime = new FakeRuntime();
+	const { Machine } = createNocket(runtime);
+	const vm = await Machine.boot({ template: "alpine", storage: { name: "work" } });
+	assert.equal(runtime.activeLeaseNames.has("work"), true);
+	(runtime.kernels[0] as FakeKernel).exit("halt");
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	assert.equal(vm.state, "stopped");
+	assert.equal(runtime.leases[0]?.released, true);
+	assert.equal(runtime.activeLeaseNames.size, 0);
+});
+
+test("stop() after a natural guest exit waits for the in-flight lease release", async () => {
+	let unlock!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		unlock = resolve;
+	});
+	const runtime = new FakeRuntime({ leaseReleaseGate: gate });
+	const { Machine } = createNocket(runtime);
+	const vm = await Machine.boot({ template: "alpine", storage: { name: "work" } });
+	(runtime.kernels[0] as FakeKernel).exit("halt");
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	assert.equal(vm.state, "stopped");
+	assert.equal(runtime.leases[0]?.released, false, "release is still pending");
+	let stopped = false;
+	const stopping = vm.stop().then(() => {
+		stopped = true;
+	});
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	assert.equal(stopped, false, "stop() must wait for the lease release");
+	unlock();
+	await stopping;
+	assert.equal(stopped, true);
+	assert.equal(runtime.leases[0]?.released, true);
+	assert.equal(runtime.activeLeaseNames.size, 0);
 });
 
 test("restore() updates info from the restored kernel", async () => {
 	const runtime = new FakeRuntime();
-	const { Machine } = createVmly(runtime);
+	const { Machine } = createNocket(runtime);
 	const vm = await Machine.boot();
 	const external = encodedFakeSnapshot({ cpus: 2, fingerprint: "other-fp" });
 	runtime.kernelFactory = (options) => {
@@ -126,7 +232,7 @@ test("restore() updates info from the restored kernel", async () => {
 
 test("restore() validates input, decodes errors and maps boot failures to E_SNAPSHOT", async () => {
 	const runtime = new FakeRuntime();
-	const { Machine } = createVmly(runtime);
+	const { Machine } = createNocket(runtime);
 	const vm = await Machine.boot();
 	await rejectsWith(vm.restore(42 as never), "E_OPTION", /Snapshot or its encoded bytes/);
 	await rejectsWith(vm.restore({ bytes: "nope" } as never), "E_OPTION");
@@ -147,7 +253,7 @@ test("restore() validates input, decodes errors and maps boot failures to E_SNAP
 test("restore() maps mount failures during restore to E_SNAPSHOT", async () => {
 	const { MountError } = await import("unkernel");
 	const runtime = new FakeRuntime();
-	const { Machine } = createVmly(runtime);
+	const { Machine } = createNocket(runtime);
 	const vm = await Machine.boot();
 	const snap = await vm.snapshot();
 	runtime.kernelFactory = () => {
@@ -158,7 +264,7 @@ test("restore() maps mount failures during restore to E_SNAPSHOT", async () => {
 
 test("reset() reboots with the original options while keeping host mounts and storage", async () => {
 	const runtime = new FakeRuntime({ cacheDir: "/tmp/cache" });
-	const { Machine } = createVmly(runtime);
+	const { Machine } = createNocket(runtime);
 	const events: ProgressEvent[] = [];
 	const vm = await Machine.boot({
 		template: "alpine",
@@ -186,12 +292,23 @@ test("reset() reboots with the original options while keeping host mounts and st
 	assert.ok(second.net !== undefined && second.net !== first.options.net);
 	assert.equal(second.mounts, first.options.mounts, "mount instances survive reset");
 	assert.equal(await vm.fs.readText("/work/persist.txt"), "host data");
-	assert.deepEqual(runtime.storagePrepareCalls, ["work", "work"]);
+	assert.deepEqual(
+		runtime.storageCalls.map((call) => [call.op, call.name]),
+		[
+			["open", "work"],
+			["open", "work"],
+		],
+	);
+	assert.equal(runtime.leases.length, 2);
+	assert.equal(runtime.leases[0]?.released, true, "reset releases the old lease");
+	assert.equal(runtime.leases[1]?.released, false);
+	assert.equal(runtime.activeLeaseNames.has("work"), true);
 	assert.equal(
 		events.map((event) => event.stage).join(","),
 		"template,boot,ready",
 		"boot progress repeats for the new boot",
 	);
+	assert.equal(events[0]?.detail, "@nocket/alpine");
 	assert.equal(first.stopCalls >= 1, true);
 	assert.equal(before > 0, true);
 	assert.equal(runtime.kernels.length, 2);
@@ -199,7 +316,7 @@ test("reset() reboots with the original options while keeping host mounts and st
 
 test("reset() works after stop or snapshot, and failures leave the machine stopped", async () => {
 	const runtime = new FakeRuntime();
-	const { Machine } = createVmly(runtime);
+	const { Machine } = createNocket(runtime);
 	const vm = await Machine.boot();
 	await vm.stop();
 	await vm.reset();
@@ -220,24 +337,42 @@ test("reset() works after stop or snapshot, and failures leave the machine stopp
 	assert.equal((runtime.kernels[1] as FakeKernel).stopCalls >= 1, true);
 });
 
-test("reset() on an ephemeral recipe machine restores the cached snapshot again", async () => {
+test("a failed reset() with storage releases both leases", async () => {
 	const runtime = new FakeRuntime();
-	runtime.snapshotMap.set(
-		recipeCacheKey(getRecipe("python-node"), "0.3.0-fake"),
-		encodedFakeSnapshot(),
-	);
-	const { Machine } = createVmly(runtime);
-	const vm = await Machine.boot({ template: "python-node" });
-	assert.equal(runtime.kernels.length, 1);
+	const { Machine } = createNocket(runtime);
+	const vm = await Machine.boot({ template: "alpine", storage: { name: "work" } });
+	runtime.kernelFactory = () => {
+		throw new BootError("boot", "no memory");
+	};
+	await rejectsWith(vm.reset(), "E_BOOT", /no memory/);
+	assert.equal(vm.state, "stopped");
+	assert.equal(runtime.leases.length, 2);
+	assert.equal(runtime.leases[0]?.released, true, "old lease released by halt");
+	assert.equal(runtime.leases[1]?.released, true, "failed boot releases the new lease");
+	assert.equal(runtime.activeLeaseNames.size, 0);
+});
+
+test("reset() on a storage resumed without a template keeps its template", async () => {
+	const runtime = new FakeRuntime({
+		storageRecords: { work: { name: "work", base: "alpine", template: "@nocket/alpine" } },
+	});
+	const { Machine } = createNocket(runtime);
+	const vm = await Machine.boot({ storage: { name: "work" } });
+	assert.equal(vm.info.template, "@nocket/alpine");
 	await vm.reset();
+	assert.equal(vm.state, "running");
+	assert.equal(vm.info.template, "@nocket/alpine");
 	assert.equal(runtime.kernels.length, 2);
-	assert.ok((runtime.kernels[1] as FakeKernel).options.restore !== undefined);
-	assert.equal(runtime.kernels[0]?.snapshotCalls.length, 0, "no rebuild on reset");
+	assert.equal(runtime.createKernelOptions[1]?.distro, "/fake/alpine.erofs");
+	assert.equal(runtime.resolveDistroCalls, 2);
+	assert.equal(runtime.leases.length, 2);
+	assert.equal(runtime.leases[0]?.released, true);
+	assert.equal(runtime.leases[1]?.released, false);
 });
 
 test("a machine that exits on its own can be restored from its last snapshot", async () => {
 	const runtime = new FakeRuntime();
-	const { Machine } = createVmly(runtime);
+	const { Machine } = createNocket(runtime);
 	const vm = await Machine.boot();
 	const snap = await vm.snapshot();
 	await vm.restore(snap);
@@ -258,7 +393,7 @@ test("fake kernel snapshot helper produces decodable bytes", () => {
 test("restore() waits for an in-flight stop() instead of racing it", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const runtime = new FakeRuntime();
-	const { Machine } = createVmly(runtime);
+	const { Machine } = createNocket(runtime);
 	const vm = await Machine.boot();
 	const snap = await vm.snapshot();
 	await vm.restore(snap);
@@ -282,7 +417,7 @@ test("restore() waits for an in-flight stop() instead of racing it", async (t) =
 test("reset() during an in-flight stop() runs after it, not over it", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const runtime = new FakeRuntime();
-	const { Machine } = createVmly(runtime);
+	const { Machine } = createNocket(runtime);
 	const vm = await Machine.boot();
 	const k0 = runtime.kernels[0] as FakeKernel;
 	k0.execOnPoweroff = false;

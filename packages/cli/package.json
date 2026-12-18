@@ -1,14 +1,14 @@
 {
-	"name": "vmly",
-	"version": "0.1.0",
-	"description": "vmly: a portable Linux machine in WebAssembly \u2014 CLI and Node SDK",
+	"name": "nocket",
+	"version": "0.2.0",
+	"description": "Nocket: a portable Linux machine in WebAssembly \u2014 CLI and Node SDK",
 	"license": "MIT",
 	"type": "module",
 	"engines": {
 		"node": ">=24.20"
 	},
 	"bin": {
-		"vmly": "./dist/cli.mjs"
+		"nocket": "./dist/cli.mjs"
 	},
 	"files": [
 		"dist",
@@ -28,10 +28,10 @@
 		"test": "node --test test/args.test.ts test/ui.test.ts test/runtime.test.ts && node --test --test-concurrency=1 test/vm.test.ts test/cli.test.ts",
 		"test:unit": "node --test test/args.test.ts test/ui.test.ts test/runtime.test.ts",
 		"test:vm": "node --test --test-concurrency=1 test/vm.test.ts test/cli.test.ts",
-		"test:integration": "VMLY_TEST_NETWORK=1 node --test --test-concurrency=1 test/integration.test.ts"
+		"test:integration": "NOCKET_TEST_NETWORK=1 node --test --test-concurrency=1 test/integration.test.ts"
 	},
 	"dependencies": {
-		"@vmly/core": "workspace:*",
+		"@nocket/core": "workspace:*",
 		"unkernel": "0.3.0-261211-8c60aa6"
 	}
 }

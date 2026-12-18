@@ -12,10 +12,10 @@ import {
 } from "../src/ui.ts";
 
 const info = {
-	name: "vmly" as const,
-	version: "0.1.0",
+	name: "nocket" as const,
+	version: "0.2.0",
 	engine: "0.3.0-test",
-	template: "base",
+	template: "@nocket/base",
 	memoryMiB: 512,
 	cpus: 1,
 	storage: "ephemeral",
@@ -34,8 +34,8 @@ test("colorEnabled respects TTY and NO_COLOR", () => {
 
 test("formatBanner shows machine facts, readiness and the ephemeral hint", () => {
 	const banner = formatBanner(info, { elapsedMs: 312, color: false });
-	assert.match(banner, /vmly 0\.1\.0/);
-	assert.match(banner, /base/);
+	assert.match(banner, /nocket 0\.2\.0/);
+	assert.match(banner, /@nocket\/base/);
 	assert.match(banner, /512 MiB/);
 	assert.match(banner, /1 CPU/);
 	assert.match(banner, /ephemeral/);
@@ -49,23 +49,23 @@ test("formatBanner shows machine facts, readiness and the ephemeral hint", () =>
 	assert.match(stripAnsi(colored), /ready in 1\.0 s/);
 
 	const persistent = formatBanner(
-		{ ...info, storage: "work", template: "python-node", memoryMiB: 1024, cpus: 2 },
+		{ ...info, storage: "work", template: "@nocket/alpine", memoryMiB: 1024, cpus: 2 },
 		{ elapsedMs: 50, color: false },
 	);
 	assert.match(persistent, /storage: work/);
 	assert.match(persistent, /1024 MiB/);
 	assert.match(persistent, /2 CPUs/);
-	assert.match(persistent, /python-node/);
+	assert.match(persistent, /@nocket\/alpine/);
 	assert.doesNotMatch(persistent, /discarded/);
 });
 
 test("renderError formats MachineError with hint and unexpected errors without", () => {
 	const err = new MachineError("E_TEMPLATE", 'unknown template: "nope"', {
-		hint: "Use a built-in template (base, alpine, python-node, ffmpeg).",
+		hint: "Official templates: @nocket/base, @nocket/alpine (aliases: base, alpine).",
 	});
 	const plain = renderError(err, { color: false });
 	assert.match(plain, /^error: unknown template: "nope"/);
-	assert.match(plain, /hint: Use a built-in template/);
+	assert.match(plain, /hint: Official templates/);
 	assert.equal(plain.includes("\u001b["), false);
 	const colored = renderError(err, { color: true });
 	assert.match(stripAnsi(colored), /error: unknown template/);
@@ -73,7 +73,7 @@ test("renderError formats MachineError with hint and unexpected errors without",
 
 	const unexpected = renderError(new TypeError("boom"), { color: false });
 	assert.match(unexpected, /error: unexpected error: boom/);
-	assert.match(unexpected, /VMLY_DEBUG=1/);
+	assert.match(unexpected, /NOCKET_DEBUG=1/);
 	const debug = renderError(new TypeError("boom"), { color: false, debug: true });
 	assert.match(debug, /TypeError: boom/);
 });
@@ -91,15 +91,24 @@ test("formatJsonResult prints a single JSON line with the four result fields", (
 	assert.deepEqual(JSON.parse(signalled), { stdout: "", stderr: "", exitCode: null, signal: 9 });
 });
 
-test("formatTemplateList aligns names and descriptions", () => {
+test("formatTemplateList aligns names, statuses and descriptions", () => {
 	const text = formatTemplateList(
 		[
-			{ name: "base", description: "Base shell" },
-			{ name: "python-node", description: "Python and Node" },
+			{ name: "@nocket/base", description: "Base shell", status: "built-in" },
+			{ name: "@nocket/alpine", description: "Alpine Linux", status: "not installed" },
 		],
 		{ color: false },
 	);
-	assert.equal(text, "base         Base shell\npython-node  Python and Node\n");
+	assert.equal(
+		text,
+		"@nocket/base    built-in       Base shell\n@nocket/alpine  not installed  Alpine Linux\n",
+	);
+	const colored = formatTemplateList(
+		[{ name: "@nocket/base", description: "Base shell", status: "built-in" }],
+		{ color: true },
+	);
+	assert.equal(colored.includes("\u001b["), true);
+	assert.equal(stripAnsi(colored), "@nocket/base  built-in  Base shell\n");
 });
 
 class FakeStream {
@@ -121,20 +130,18 @@ test("ProgressPrinter rewrites one line for events and prints the ready line", (
 	const stream = new FakeStream(true);
 	const printer = new ProgressPrinter(stream, { enabled: true, color: false });
 	printer.update({ stage: "support" });
-	printer.update({ stage: "template", detail: "base" });
+	printer.update({ stage: "template", detail: "@nocket/base" });
 	printer.update({ stage: "download", detail: "25%" });
 	printer.update({ stage: "download", detail: "50%" });
-	printer.update({ stage: "boot", detail: "base" });
-	printer.update({ stage: "install", detail: "python3, nodejs, npm" });
-	printer.update({ stage: "snapshot", detail: "python-node" });
+	printer.update({ stage: "boot", detail: "@nocket/base" });
+	printer.update({ stage: "ready" });
 	const text = stream.text;
 	assert.match(text, /checking engine/);
-	assert.match(text, /preparing base/);
+	assert.match(text, /preparing @nocket\/base/);
 	assert.match(text, /downloading alpine.*25%/);
 	assert.match(text, /downloading alpine.*50%/);
-	assert.match(text, /booting base/);
-	assert.match(text, /installing python3, nodejs, npm/);
-	assert.match(text, /saving template snapshot/);
+	assert.match(text, /booting @nocket\/base/);
+	assert.equal(text.includes("\u001b["), false, "NO_COLOR output has no ANSI escapes");
 	assert.equal(text.includes("\n"), false, "progress stays on one rewritten line");
 
 	printer.finish(info, 420);
@@ -142,7 +149,7 @@ test("ProgressPrinter rewrites one line for events and prints the ready line", (
 	assert.equal(printer.active, false);
 
 	const second = new ProgressPrinter(new FakeStream(true), { enabled: true, color: false });
-	second.update({ stage: "template", detail: "alpine" });
+	second.update({ stage: "template", detail: "@nocket/alpine" });
 	second.clear();
 	assert.equal(second.active, false);
 });
@@ -150,13 +157,13 @@ test("ProgressPrinter rewrites one line for events and prints the ready line", (
 test("ProgressPrinter is silent when disabled or not a TTY", () => {
 	const disabled = new FakeStream(true);
 	const a = new ProgressPrinter(disabled, { enabled: false, color: false });
-	a.update({ stage: "boot", detail: "base" });
+	a.update({ stage: "boot", detail: "@nocket/base" });
 	a.finish(info, 10);
 	assert.equal(disabled.text, "");
 
 	const piped = new FakeStream(false);
 	const b = new ProgressPrinter(piped, { enabled: true, color: false });
-	b.update({ stage: "boot", detail: "base" });
+	b.update({ stage: "boot", detail: "@nocket/base" });
 	b.finish(info, 10);
 	assert.equal(piped.text, "");
 });

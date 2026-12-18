@@ -6,4 +6,4 @@ dist/
 .DS_Store
 *.tsbuildinfo
 coverage/
-.vmly-test/
+.nocket-test/

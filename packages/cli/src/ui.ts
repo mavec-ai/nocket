@@ -8,7 +8,7 @@ import {
 	type MachineInfo,
 	type ProgressEvent,
 	type ProgressStage,
-} from "@vmly/core";
+} from "@nocket/core";
 
 export interface ColorEnv {
 	isTTY?: boolean;
@@ -65,7 +65,7 @@ export function formatBanner(info: MachineInfo, options: BannerOptions): string 
 	const cpus = `${info.cpus} CPU${info.cpus === 1 ? "" : "s"}`;
 	const storage = info.storage === "ephemeral" ? "ephemeral" : `storage: ${info.storage}`;
 	const line1 = [
-		bold(`vmly ${info.version}`, color),
+		bold(`nocket ${info.version}`, color),
 		info.template,
 		`${info.memoryMiB} MiB`,
 		cpus,
@@ -104,7 +104,7 @@ export function renderError(error: unknown, options: ErrorOptions): string {
 		if (options.debug === true && error.stack !== undefined) {
 			lines.push(dim(error.stack, color));
 		} else {
-			lines.push(dim("(set VMLY_DEBUG=1 to see the stack trace)", color));
+			lines.push(dim("(set NOCKET_DEBUG=1 to see the stack trace)", color));
 		}
 		return `${lines.join("\n")}\n`;
 	}
@@ -131,15 +131,21 @@ export function formatJsonResult(result: JsonResult): string {
 export interface TemplateListEntry {
 	name: string;
 	description: string;
+	/** Short state, e.g. "built-in", "installed" or "not installed". */
+	status: string;
 }
 
 export function formatTemplateList(
 	entries: readonly TemplateListEntry[],
 	options: { color: boolean },
 ): string {
-	const width = entries.reduce((max, entry) => Math.max(max, entry.name.length), 0);
+	const nameWidth = entries.reduce((max, entry) => Math.max(max, entry.name.length), 0);
+	const statusWidth = entries.reduce((max, entry) => Math.max(max, entry.status.length), 0);
 	return entries
-		.map((entry) => `${cyan(entry.name.padEnd(width), options.color)}  ${entry.description}`)
+		.map(
+			(entry) =>
+				`${cyan(entry.name.padEnd(nameWidth), options.color)}  ${entry.status.padEnd(statusWidth)}  ${entry.description}`,
+		)
 		.join("\n")
 		.concat("\n");
 }
@@ -184,12 +190,6 @@ export class ProgressPrinter {
 					: `downloading alpine ${dim(event.detail, this.#color)}`;
 			case "boot":
 				return event.detail === undefined ? "booting" : `booting ${event.detail}`;
-			case "install":
-				return event.detail === undefined
-					? "installing packages (first use)"
-					: `installing ${event.detail} (first use)`;
-			case "snapshot":
-				return "saving template snapshot";
 			case "ready":
 				return undefined;
 		}

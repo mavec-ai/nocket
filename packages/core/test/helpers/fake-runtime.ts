@@ -18,9 +18,14 @@ import type {
 	Runtime,
 	RuntimeDownloadProgress,
 	RuntimeEndpointTarget,
+	RuntimeStorage,
+	RuntimeStorageLease,
 	RuntimeSupports,
+	StorageCreate,
+	StorageMetadata,
 } from "../../src/index.ts";
 import { STOP_GRACE_MS } from "../../src/machine.ts";
+import type { OfficialTemplateName, TemplateBase } from "../../src/templates.ts";
 
 export interface FakeExecCall {
 	file: string;
@@ -78,7 +83,7 @@ export interface FakeSubprocess {
 	/** Test controls */
 	pushStdout(text: string): void;
 	pushStderr(text: string): void;
-	finish(stdout?: string, stderr?: string, code?: number): void;
+	finish(stdoutText?: string, stderrText?: string, code?: number): void;
 	signalled(code: number): void;
 	readonly stdinChunks: (Uint8Array | string)[];
 	readonly kills: (string | undefined)[];
@@ -278,52 +283,8 @@ export const defaultExecHandler: FakeExecHandler = (call, kernel) => {
 		}
 		return ok();
 	}
-	if (call.file === "cat" && call.args[0] === "/var/lib/vmly/templates") {
-		if (kernel.markerTemplates === undefined) {
-			return {
-				stdout: "",
-				stderr: "cat: can't open '/var/lib/vmly/templates': No such file or directory\n",
-				exitCode: 1,
-				signal: null,
-			};
-		}
-		return ok(`${JSON.stringify({ templates: kernel.markerTemplates })}\n`);
-	}
-	if (command.includes("/etc/kw-apk-enable") && command.includes("apk add")) {
-		return kernel.apkResult ?? ok();
-	}
-	if (
-		command.includes("python3 -c 'print(6*7)'") ||
-		command.includes("node -e 'console.log(6*7)'")
-	) {
-		return ok("42\n");
-	}
-	if (command.includes("ffmpeg -version")) {
-		return ok("ffmpeg version 8.0\n");
-	}
 	return ok();
 };
-
-/** Wrap a handler so that the marker write script records installed templates on the kernel. */
-export function markerAwareHandler(base: FakeExecHandler = defaultExecHandler): FakeExecHandler {
-	return async (call, kernel) => {
-		const script = call.file === "sh" && call.args[0] === "-c" ? (call.args[1] ?? "") : "";
-		const marker = script.match(
-			/^mkdir -p \/var\/lib\/vmly && printf '%s' '(.*)' > \/var\/lib\/vmly\/templates$/s,
-		);
-		if (marker !== null) {
-			const json = (marker[1] ?? "").replace(/'\\''/g, "'");
-			try {
-				const parsed = JSON.parse(json) as { templates?: string[] };
-				kernel.markerTemplates = parsed.templates ?? [];
-			} catch {
-				kernel.markerTemplates = undefined;
-			}
-			return ok();
-		}
-		return base(call, kernel);
-	};
-}
 
 export class FakeKernel {
 	readonly options: CreateKernelOptions;
@@ -348,8 +309,6 @@ export class FakeKernel {
 	snapshotHandler: ((options: { stop?: boolean }) => Promise<KernelSnapshot>) | undefined;
 	stopHandler: (() => Promise<void> | void) | undefined;
 	execOnPoweroff = true;
-	apkResult: FakeExecResult | undefined;
-	markerTemplates: string[] | undefined;
 	memoryMiB: number;
 	memory64 = false;
 	transport: "inline" | "messages" | "shared" = "inline";
@@ -442,6 +401,26 @@ export class FakeKernel {
 	}
 }
 
+export interface FakeStorageRecord {
+	name: string;
+	base: TemplateBase;
+	template: OfficialTemplateName | "custom";
+}
+
+export interface FakeLeaseRecord {
+	name: string;
+	base: TemplateBase;
+	template: OfficialTemplateName | "custom";
+	releaseCalls: number;
+	released: boolean;
+}
+
+export interface FakeStorageCall {
+	op: "inspect" | "open";
+	name: string;
+	create?: StorageCreate;
+}
+
 export interface FakeRuntimeOptions {
 	supports?: Partial<RuntimeSupports>;
 	noDefaultNet?: boolean;
@@ -455,10 +434,11 @@ export interface FakeRuntimeOptions {
 	engineVersion?: string;
 	name?: string;
 	kernelFactory?: (options: CreateKernelOptions, index: number) => FakeKernel;
-	storagePrepare?: (name: string) => Promise<{ disks: DiskSpec[] }>;
-	storagePrepareError?: Error;
-	snapshotGetError?: Error;
-	snapshotPutError?: Error;
+	storageRecords?: Record<string, FakeStorageRecord>;
+	storageInspectError?: Error;
+	storageOpenError?: Error;
+	/** When set, storage lease release waits for this promise (to test async cleanup). */
+	leaseReleaseGate?: Promise<void>;
 	endpointFactory?: (target: RuntimeEndpointTarget) => Promise<Endpoint>;
 	endpointError?: Error;
 }
@@ -471,8 +451,15 @@ export class FakeRuntime implements Runtime {
 	readonly kernels: FakeKernel[] = [];
 	readonly createKernelOptions: CreateKernelOptions[] = [];
 	readonly defaultBackends: RecordingBackend[] = [];
-	readonly snapshotMap = new Map<string, Uint8Array>();
-	readonly storagePrepareCalls: string[] = [];
+	readonly storageRecords = new Map<string, FakeStorageRecord>();
+	readonly storageCalls: FakeStorageCall[] = [];
+	readonly leases: FakeLeaseRecord[] = [];
+	activeLeaseNames = new Set<string>();
+	/** Names locked by "another process"; open() rejects with E_STORAGE. */
+	readonly lockedByOther = new Set<string>();
+	storageInspectError: Error | undefined;
+	storageOpenError: Error | undefined;
+	readonly leaseReleaseGate: Promise<void> | undefined;
 	readonly endpointTargets: RuntimeEndpointTarget[] = [];
 	endpointClosed = 0;
 	resolveDistroCalls = 0;
@@ -484,23 +471,17 @@ export class FakeRuntime implements Runtime {
 	checkSupportImpl: (() => Promise<SupportReport>) | undefined;
 	cacheDirValue: string | undefined;
 	kernelFactory: ((options: CreateKernelOptions, index: number) => FakeKernel) | undefined;
-	storagePrepareImpl: ((name: string) => Promise<{ disks: DiskSpec[] }>) | undefined;
-	storagePrepareError: Error | undefined;
-	snapshotGetError: Error | undefined;
-	snapshotPutError: Error | undefined;
 	endpointFactory: ((target: RuntimeEndpointTarget) => Promise<Endpoint>) | undefined;
 	endpointError: Error | undefined;
 	noDefaultNet: boolean;
-	readonly templateSnapshot: Runtime["templateSnapshot"];
-	readonly storage: Runtime["storage"];
+	readonly storage: RuntimeStorage;
 
 	constructor(options: FakeRuntimeOptions = {}) {
 		this.name = options.name ?? "node";
-		this.version = options.version ?? "0.1.0";
+		this.version = options.version ?? "0.2.0";
 		this.engineVersion = options.engineVersion ?? "0.3.0-fake";
 		this.supports = {
 			storage: true,
-			snapshotTemplates: true,
 			hostEndpoints: true,
 			...options.supports,
 		};
@@ -518,46 +499,83 @@ export class FakeRuntime implements Runtime {
 		this.distroError = options.distroError;
 		this.downloadEvents = options.downloadEvents;
 		this.cacheDirValue = options.cacheDir;
+		this.storageInspectError = options.storageInspectError;
+		this.storageOpenError = options.storageOpenError;
+		this.leaseReleaseGate = options.leaseReleaseGate;
 		this.kernelFactory = options.kernelFactory;
-		this.storagePrepareImpl = options.storagePrepare;
-		this.storagePrepareError = options.storagePrepareError;
-		this.snapshotGetError = options.snapshotGetError;
-		this.snapshotPutError = options.snapshotPutError;
 		this.endpointFactory = options.endpointFactory;
 		this.endpointError = options.endpointError;
 		this.noDefaultNet = options.noDefaultNet ?? false;
 		if (this.noDefaultNet) {
 			Object.defineProperty(this, "defaultNet", { value: undefined, configurable: true });
 		}
+		for (const record of Object.values(options.storageRecords ?? {})) {
+			this.storageRecords.set(record.name, { ...record });
+		}
 		const runtime = this;
-		this.templateSnapshot = {
-			async get(key) {
-				if (runtime.snapshotGetError !== undefined) {
-					throw runtime.snapshotGetError;
+		const metaFor = (record: FakeStorageRecord): StorageMetadata => ({
+			name: record.name,
+			base: record.base,
+			template: record.template,
+		});
+		this.storage = {
+			async inspect(name: string): Promise<StorageMetadata | undefined> {
+				runtime.storageCalls.push({ op: "inspect", name });
+				if (runtime.storageInspectError !== undefined) {
+					throw runtime.storageInspectError;
 				}
-				return runtime.snapshotMap.get(key);
+				const record = runtime.storageRecords.get(name);
+				return record === undefined ? undefined : metaFor(record);
 			},
-			async put(key, bytes) {
-				if (runtime.snapshotPutError !== undefined) {
-					throw runtime.snapshotPutError;
+			async open(name: string, create: StorageCreate): Promise<RuntimeStorageLease> {
+				runtime.storageCalls.push({ op: "open", name, create: { ...create } });
+				if (runtime.storageOpenError !== undefined) {
+					throw runtime.storageOpenError;
 				}
-				runtime.snapshotMap.set(key, bytes);
+				if (runtime.lockedByOther.has(name) || runtime.activeLeaseNames.has(name)) {
+					throw new MachineError("E_STORAGE", `storage "${name}" is in use`, {
+						hint: "Wait for the other nocket process to finish, or use another storage name.",
+					});
+				}
+				let record = runtime.storageRecords.get(name);
+				if (record !== undefined) {
+					if (record.base !== create.base) {
+						throw new MachineError(
+							"E_STORAGE",
+							`storage "${name}" belongs to ${record.template}, not ${create.template}`,
+							{ hint: `Boot with ${record.template}, or use another storage name.` },
+						);
+					}
+				} else {
+					record = { name, base: create.base, template: create.template };
+					runtime.storageRecords.set(name, record);
+				}
+				const leaseRecord: FakeLeaseRecord = {
+					name,
+					base: record.base,
+					template: record.template,
+					releaseCalls: 0,
+					released: false,
+				};
+				runtime.leases.push(leaseRecord);
+				runtime.activeLeaseNames.add(name);
+				const disks: DiskSpec[] = [{ kind: "file", path: `/fake/storage/${name}.img` }];
+				return {
+					disks,
+					info: metaFor(record),
+					release: async () => {
+						if (runtime.leaseReleaseGate !== undefined) {
+							await runtime.leaseReleaseGate;
+						}
+						leaseRecord.releaseCalls++;
+						if (!leaseRecord.released) {
+							leaseRecord.released = true;
+							runtime.activeLeaseNames.delete(name);
+						}
+					},
+				};
 			},
 		};
-		this.storage = this.supports.storage
-			? {
-					async prepare(name: string) {
-						runtime.storagePrepareCalls.push(name);
-						if (runtime.storagePrepareError !== undefined) {
-							throw runtime.storagePrepareError;
-						}
-						if (runtime.storagePrepareImpl !== undefined) {
-							return runtime.storagePrepareImpl(name);
-						}
-						return { disks: [{ kind: "file", path: `/fake/storage/${name}.img` }] };
-					},
-				}
-			: undefined;
 	}
 
 	cacheDir(): string | undefined {
@@ -626,11 +644,6 @@ export class FakeRuntime implements Runtime {
 			async close() {},
 		});
 	}
-}
-
-/** A helper to build a MachineError in tests and assert its code. */
-export function isCode(code: string) {
-	return (error: unknown): boolean => error instanceof MachineError && error.code === code;
 }
 
 export { STOP_GRACE_MS };

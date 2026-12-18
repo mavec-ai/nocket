@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * The `vmly` command line interface: interactive shell, one-shot `run`,
+ * The `nocket` command line interface: interactive shell, one-shot `run`,
  * template utilities. All runtime logic lives in the SDK; this file only
  * parses flags, prints friendly output and wires terminal signals.
  */
@@ -18,12 +18,13 @@ import type {
 	Process,
 	TemplateRef,
 	Terminal,
-} from "@vmly/core";
-import { BUILTIN_TEMPLATES, MachineError } from "@vmly/core";
+} from "@nocket/core";
+import { MachineError, OFFICIAL_TEMPLATES } from "@nocket/core";
 import { nodeFs } from "unkernel/node";
 import packageJson from "../package.json" with { type: "json" };
 import { type GlobalFlags, HELP_TEXT, parseArgs, UsageError } from "./args.ts";
 import { Machine } from "./index.ts";
+import { createNodeRuntime } from "./runtime.ts";
 import {
 	colorEnabled,
 	formatJsonResult,
@@ -50,7 +51,7 @@ function defaultStreams(): CliStreams {
 		env: process.env,
 		cwd: process.cwd(),
 		signals: true,
-		debug: process.env.VMLY_DEBUG === "1",
+		debug: process.env.NOCKET_DEBUG === "1",
 	};
 }
 
@@ -153,10 +154,12 @@ function buildBootOptions(
 	signal: AbortSignal | undefined,
 ): BootOptions {
 	const options: BootOptions = {
-		template: (flags.template ?? "base") as TemplateRef,
 		storage: flags.storage !== undefined ? { name: flags.storage } : "ephemeral",
 		net: flags.noNet === true ? "off" : "auto",
 	};
+	if (flags.template !== undefined) {
+		options.template = flags.template as TemplateRef;
+	}
 	if (flags.memory !== undefined) {
 		options.memoryMiB = flags.memory;
 	}
@@ -173,6 +176,21 @@ function buildBootOptions(
 		options.signal = signal;
 	}
 	return options;
+}
+
+/** Make storage errors actionable in the CLI (custom-image storages are SDK-only). */
+function forCli(error: unknown): unknown {
+	if (
+		error instanceof MachineError &&
+		error.code === "E_STORAGE" &&
+		error.message.includes("was created from a custom distro image")
+	) {
+		return new MachineError("E_STORAGE", error.message, {
+			hint: "This storage was created from a custom distro image; resume it through the Node SDK with the same { path } or { url } template, or use another storage name.",
+			cause: error.cause ?? error,
+		});
+	}
+	return error;
 }
 
 async function bootMachine(
@@ -207,7 +225,7 @@ async function bootMachine(
 			streams.stderr.write(renderError(new MachineError("E_ABORTED", "interrupted"), { color }));
 			return { ok: false, code: signalExitCode(interrupted) };
 		}
-		streams.stderr.write(renderError(error, { color, debug: streams.debug }));
+		streams.stderr.write(renderError(forCli(error), { color, debug: streams.debug }));
 		return { ok: false, code: exitCodeFor(error) };
 	}
 }
@@ -487,13 +505,51 @@ export async function main(argv: string[], overrides: Partial<CliStreams> = {}):
 		return 0;
 	}
 	if (command.kind === "template-list") {
+		const runtime = createNodeRuntime();
+		try {
+			const entries = [];
+			for (const template of OFFICIAL_TEMPLATES) {
+				const installed = await runtime.templateInstalled(template.name);
+				entries.push({
+					name: template.name,
+					description: template.description,
+					status: template.base === "base" ? "built-in" : installed ? "installed" : "not installed",
+				});
+			}
+			streams.stdout.write(formatTemplateList(entries, { color: colorOut }));
+			return 0;
+		} catch (error) {
+			streams.stderr.write(renderError(error, { color: colorErr, debug: streams.debug }));
+			return exitCodeFor(error);
+		}
+	}
+	if (command.kind === "template-install") {
+		const runtime = createNodeRuntime();
+		try {
+			await runtime.installTemplate(command.name);
+		} catch (error) {
+			streams.stderr.write(renderError(error, { color: colorErr, debug: streams.debug }));
+			return exitCodeFor(error);
+		}
 		streams.stdout.write(
-			formatTemplateList(
-				BUILTIN_TEMPLATES.map((recipe) => ({ name: recipe.name, description: recipe.description })),
-				{ color: colorOut },
-			),
+			command.name === "@nocket/base"
+				? "@nocket/base is built in — nothing to install\n"
+				: `installed ${command.name}\n`,
 		);
 		return 0;
+	}
+	if (command.kind === "template-remove") {
+		const runtime = createNodeRuntime();
+		try {
+			const removed = await runtime.removeTemplate(command.name);
+			streams.stdout.write(
+				removed ? `removed ${command.name}\n` : `${command.name} is not installed\n`,
+			);
+			return 0;
+		} catch (error) {
+			streams.stderr.write(renderError(error, { color: colorErr, debug: streams.debug }));
+			return exitCodeFor(error);
+		}
 	}
 
 	const flags = command.flags;
@@ -504,7 +560,7 @@ export async function main(argv: string[], overrides: Partial<CliStreams> = {}):
 			colorErr,
 			new UsageError(
 				"the interactive shell needs a TTY",
-				'Use: vmly run "<command>" for scripted use.',
+				'Use: nocket run "<command>" for scripted use.',
 			),
 		);
 	}
@@ -521,15 +577,9 @@ export async function main(argv: string[], overrides: Partial<CliStreams> = {}):
 		enabled: progressEnabled,
 		color: colorErr,
 	});
-	const templateName =
-		command.kind === "template-build" ? command.name : (flags.template ?? "base");
-	const bootFlags: GlobalFlags =
-		command.kind === "template-build"
-			? { ports: [], json: flags.json, quiet: flags.quiet, template: templateName }
-			: flags;
 	const prepared: PreparedBoot = {
 		options: buildBootOptions(
-			bootFlags,
+			flags,
 			useWorkdir ? workdir.dir : undefined,
 			(event) => printer.update(event),
 			undefined,
@@ -544,12 +594,6 @@ export async function main(argv: string[], overrides: Partial<CliStreams> = {}):
 	const { vm, elapsedMs } = booted;
 
 	try {
-		if (command.kind === "template-build") {
-			printer.finish(vm.info, elapsedMs);
-			streams.stdout.write(`template ${command.name} ready\n`);
-			await vm.stop();
-			return 0;
-		}
 		if (command.kind === "run") {
 			if (flags.json) {
 				printer.clear();

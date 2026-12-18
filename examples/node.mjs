@@ -2,8 +2,12 @@
 //   bun run build && node examples/node.mjs
 import { Machine } from "../packages/cli/dist/index.mjs";
 
+// Zero-config default: the @nocket/base template (busybox shell), ephemeral.
 const vm = await Machine.boot();
 try {
+	console.log(
+		`nocket ${vm.info.version} · template ${vm.info.template} · engine ${vm.info.engine}`,
+	);
 	const uname = await vm.exec("uname -a");
 	process.stdout.write(uname.stdout);
 

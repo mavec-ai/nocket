@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type NetBackend, type NetConnection, policyBackend } from "unkernel";
-import { blockedBackend, managedBackend } from "../src/backend.ts";
+import { managedBackend } from "../src/backend.ts";
 import { MachineError } from "../src/errors.ts";
 import { compilePolicy, policyFor } from "../src/policy.ts";
 
 type PolicyInfo = Parameters<ReturnType<typeof compilePolicy>>[0];
 type ConnectionEvents = Parameters<NetBackend["connect"]>[1];
-type DatagramEvents = Parameters<NonNullable<NetBackend["udp"]>>[1];
 const tcp = (fields: Partial<PolicyInfo>) => ({
 	transport: "tcp" as const,
 	host: "203.0.113.10",
@@ -95,53 +94,6 @@ test("policyFor passes function policies through and compiles object rules", () 
 	const compiled = policyFor({ allow: ["example.com"] });
 	assert.deepEqual(compiled(tcp({ name: "example.com" })), { host: "example.com" });
 	assert.equal(compiled(tcp({ name: "other.com" })), false);
-});
-
-test("blockedBackend refuses connects and UDP flows and fails DNS", async () => {
-	const backend = blockedBackend();
-	const lookupErr = await backend.lookup("example.com").then(
-		() => null,
-		(err: unknown) => err as { code?: string },
-	);
-	assert.equal(lookupErr?.code, "ENOTFOUND");
-
-	let connected = false;
-	let closed: Error | null | undefined;
-	const events: ConnectionEvents = {
-		onConnect: () => {
-			connected = true;
-		},
-		onData: () => {},
-		onEnd: () => {},
-		onDrain: () => {},
-		onClose: (err) => {
-			closed = err;
-		},
-	};
-	const conn = backend.connect({ host: "203.0.113.10", port: 80 }, events);
-	assert.equal(conn.buffered, 0);
-	conn.write(new Uint8Array(1));
-	conn.end();
-	conn.pause();
-	conn.resume();
-	await Promise.resolve();
-	assert.equal(connected, false);
-	assert.equal((closed as { code?: string } | null)?.code, "ECONNREFUSED");
-	conn.destroy();
-
-	assert.equal(typeof backend.udp, "function");
-	let udpError: { code?: string } | null | undefined;
-	const udpEvents: DatagramEvents = {
-		onMessage: () => {},
-		onClose: (err) => {
-			udpError = err as { code?: string } | null;
-		},
-	};
-	const sock = backend.udp?.({ host: "203.0.113.10", port: 53 }, udpEvents);
-	sock?.send(new Uint8Array(1));
-	await Promise.resolve();
-	assert.equal(udpError?.code, "ECONNREFUSED");
-	sock?.close();
 });
 
 test("allow list binds sniffed names to the authorized host (no SNI/IP spoofing)", async () => {

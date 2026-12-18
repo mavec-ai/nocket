@@ -41,7 +41,7 @@ jobs:
       - name: Browser test (Chrome)
         run: bun run test:browser
         env:
-          VMLY_BROWSER_CHANNEL: chrome
+          NOCKET_BROWSER_CHANNEL: chrome
 
       - name: Integration tests (network)
         run: bun run test:integration

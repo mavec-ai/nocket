@@ -1,5 +1,5 @@
 /**
- * The contract between `@vmly/core` and a platform runtime (Node, browser,
+ * The contract between `@nocket/core` and a platform runtime (Node, browser,
  * later native shells). Core owns the Machine semantics; runtimes own the
  * kernel factory, template storage and host endpoints.
  */
@@ -13,13 +13,12 @@ import type {
 	NetBackend,
 	SupportReport,
 } from "unkernel";
+import type { OfficialTemplateName, TemplateBase } from "./templates.ts";
 import type { Endpoint } from "./types.ts";
 
 export interface RuntimeSupports {
 	/** Persistent data disks (storage: "persist" | { name }). */
 	storage: boolean;
-	/** Cached snapshot templates for ephemeral recipe boots. */
-	snapshotTemplates: boolean;
 	/** Real loopback TCP endpoints for `expose()` (otherwise fetch over vsock). */
 	hostEndpoints: boolean;
 }
@@ -33,15 +32,42 @@ export interface RuntimeDownloadProgress {
 	cached?: boolean;
 }
 
-/** Where built-in recipe snapshots are cached (Node files; no-op elsewhere). */
-export interface TemplateSnapshotStore {
-	get(key: string): Promise<Uint8Array | undefined>;
-	put(key: string, bytes: Uint8Array): Promise<void>;
+/** Metadata of a named persistent storage (data disk). */
+export interface StorageMetadata {
+	readonly name: string;
+	/** Guest root the disk was created for. */
+	readonly base: TemplateBase;
+	/** Canonical template that owns the storage ("custom" for distro images). */
+	readonly template: OfficialTemplateName | "custom";
 }
 
-/** Persistent machine storage (data disks). */
+/** What a caller wants from a storage when opening or creating it. */
+export interface StorageCreate {
+	readonly base: TemplateBase;
+	readonly template: OfficialTemplateName | "custom";
+}
+
+/**
+ * A locked, open storage. The lock is held until `release()` (or process
+ * exit); the runtime releases it when a kernel stops and reacquires it on
+ * restore/reset.
+ */
+export interface RuntimeStorageLease {
+	readonly disks: DiskSpec[];
+	readonly info: StorageMetadata;
+	/** Release the lock. Idempotent. */
+	release(): Promise<void>;
+}
+
+/**
+ * Persistent machine storage (data disks). A storage belongs to one base;
+ * `open()` atomically locks it, validates or creates metadata, and rejects
+ * with `E_STORAGE` when it is in use, belongs to another base, or is corrupt.
+ */
 export interface RuntimeStorage {
-	prepare(name: string): Promise<{ disks: DiskSpec[] }>;
+	/** Read metadata without locking; `undefined` when the storage does not exist. */
+	inspect(name: string): Promise<StorageMetadata | undefined>;
+	open(name: string, create: StorageCreate): Promise<RuntimeStorageLease>;
 }
 
 export interface RuntimeEndpointTarget {
@@ -54,7 +80,7 @@ export interface RuntimeEndpointTarget {
 export interface Runtime {
 	/** Platform name: "node", "web", … */
 	readonly name: string;
-	/** vmly package version. */
+	/** nocket package version. */
 	readonly version: string;
 	/** Pinned unkernel engine version. */
 	readonly engineVersion: string;
@@ -71,7 +97,6 @@ export interface Runtime {
 		onProgress?: (progress: RuntimeDownloadProgress) => void,
 		signal?: AbortSignal,
 	): Promise<DistroSource | undefined>;
-	readonly templateSnapshot: TemplateSnapshotStore;
 	readonly storage?: RuntimeStorage;
 	createEndpoint?(target: RuntimeEndpointTarget): Promise<Endpoint>;
 }

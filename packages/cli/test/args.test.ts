@@ -31,9 +31,15 @@ test("help and version win anywhere before --", () => {
 	assert.deepEqual(parseArgs(["--version"]), { kind: "version" });
 	assert.deepEqual(parseArgs(["-v"]), { kind: "version" });
 	assert.deepEqual(parseArgs(["template", "list", "-h"]), { kind: "help" });
-	assert.ok(HELP_TEXT.includes("vmly run"));
-	assert.ok(HELP_TEXT.includes("--storage"));
+	assert.ok(HELP_TEXT.includes("nocket run"));
+	assert.ok(HELP_TEXT.includes("nocket template install"));
+	assert.ok(HELP_TEXT.includes("@nocket/base"));
+	assert.ok(HELP_TEXT.includes("@nocket/alpine"));
+	assert.ok(HELP_TEXT.includes("/etc/kw-apk-enable"));
+	assert.ok(HELP_TEXT.includes("sudo apk add"));
 	assert.ok(HELP_TEXT.includes("Examples:"));
+	assert.equal(HELP_TEXT.includes("python-node"), false);
+	assert.equal(HELP_TEXT.includes("template build"), false);
 });
 
 test("run collects the command from positional words and flags in any order", () => {
@@ -96,15 +102,23 @@ test("shell flags: ports repeat, ephemeral, quiet", () => {
 	});
 });
 
-test("template list and template build", () => {
-	assert.deepEqual(parseArgs(["template", "list"]), {
-		kind: "template-list",
-		flags: { ports: [], json: false, quiet: false },
+test("template list, install and remove resolve official names and aliases", () => {
+	const defaults = { ports: [], json: false, quiet: false };
+	assert.deepEqual(parseArgs(["template", "list"]), { kind: "template-list", flags: defaults });
+	assert.deepEqual(parseArgs(["template", "install", "@nocket/alpine"]), {
+		kind: "template-install",
+		name: "@nocket/alpine",
+		flags: defaults,
 	});
-	assert.deepEqual(parseArgs(["template", "build", "python-node", "--quiet"]), {
-		kind: "template-build",
-		name: "python-node",
-		flags: { ports: [], json: false, quiet: true },
+	assert.deepEqual(parseArgs(["template", "install", "alpine", "--quiet"]), {
+		kind: "template-install",
+		name: "@nocket/alpine",
+		flags: { ...defaults, quiet: true },
+	});
+	assert.deepEqual(parseArgs(["template", "remove", "@nocket/base"]), {
+		kind: "template-remove",
+		name: "@nocket/base",
+		flags: defaults,
 	});
 });
 
@@ -120,27 +134,42 @@ test("usage errors: conflicts, missing values and unsupported flags", () => {
 		parseError(["run", "--storage", "a", "--ephemeral", "true"]).message,
 		/--storage and --ephemeral/,
 	);
-	assert.match(parseError(["shell", "--json"]).message, /--json only works with "vmly run"/);
+	assert.match(parseError(["shell", "--json"]).message, /--json only works with "nocket run"/);
 	assert.match(
 		parseError(["run", "true", "--port", "3000"]).message,
 		/--port only works with the interactive shell/,
 	);
-	const missingTemplateAction = parseError(["template"]);
+});
+
+test("template subcommand usage errors", () => {
+	const missing = parseError(["template"]);
+	assert.match(`${missing.message}\n${missing.hint}`, /template list.*install.*remove/s);
 	assert.match(
-		`${missingTemplateAction.message}\n${missingTemplateAction.hint}`,
-		/template list.*template build/s,
+		parseError(["template", "build", "base"]).message,
+		/unknown template command: build/,
 	);
-	assert.match(parseError(["template", "nope"]).message, /unknown template command: nope/);
-	assert.match(parseError(["template", "build"]).message, /missing template name/);
-	assert.match(parseError(["template", "build", "nope"]).message, /unknown template: nope/);
-	assert.match(parseError(["template", "build", "base", "extra"]).message, /unexpected argument/);
+	assert.match(parseError(["template", "install"]).message, /missing template name/);
+	assert.match(parseError(["template", "remove"]).message, /missing template name/);
+	const unknown = parseError(["template", "install", "python-node"]);
+	assert.match(unknown.message, /unknown template: python-node/);
+	assert.match(unknown.hint ?? "", /@nocket\/base, @nocket\/alpine/);
+	assert.match(parseError(["template", "remove", "nope"]).message, /unknown template: nope/);
+	assert.match(
+		parseError(["template", "install", "alpine", "extra"]).message,
+		/unexpected argument: extra/,
+	);
+	assert.match(parseError(["template", "list", "extra"]).message, /unexpected argument: extra/);
 	assert.match(
 		parseError(["template", "list", "--template", "alpine"]).message,
-		/not supported for "vmly template list"/,
+		/not supported for "nocket template list"/,
 	);
 	assert.match(
-		parseError(["template", "build", "base", "--workdir", "/tmp"]).message,
-		/not supported for "vmly template build"/,
+		parseError(["template", "install", "@nocket/base", "--workdir", "/tmp"]).message,
+		/not supported for "nocket template install"/,
+	);
+	assert.match(
+		parseError(["template", "remove", "@nocket/base", "--json"]).message,
+		/not supported for "nocket template remove"/,
 	);
 });
 

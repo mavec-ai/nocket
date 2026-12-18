@@ -1,34 +1,40 @@
 /**
- * Public types of the vmly API. Kept in one file so every platform package
+ * Public types of the nocket API. Kept in one file so every platform package
  * re-exports the exact same contract.
  */
 
 import type { FsSource, NetBackend } from "unkernel";
 import type { FsApi } from "./fs.ts";
 import type { NetworkPolicy } from "./policy.ts";
-import type { StorageOption, TemplateRef } from "./template.ts";
+import type { StorageOption, TemplateRef } from "./templates.ts";
 
 export type { FsApi, FsEntry, FsEntryType } from "./fs.ts";
 export type { NetworkPolicy, NetworkPolicyRule } from "./policy.ts";
-export type { BuiltinTemplate, Recipe, RecipeStep } from "./recipes.ts";
 export type {
+	OfficialTemplate,
+	OfficialTemplateName,
 	StorageOption,
+	TemplateAlias,
+	TemplateBase,
 	TemplatePathRef,
 	TemplateRef,
 	TemplateUrlRef,
-} from "./template.ts";
+} from "./templates.ts";
 
-export type ProgressStage =
-	"support" | "template" | "download" | "boot" | "install" | "snapshot" | "ready";
+export type ProgressStage = "support" | "template" | "download" | "boot" | "ready";
 
 export interface ProgressEvent {
 	stage: ProgressStage;
-	/** Human-readable detail (template name, packages, download progress, …). */
+	/** Human-readable detail (template name, download progress, …). */
 	detail?: string;
 }
 
 export interface BootOptions {
-	/** Built-in name ("base", "alpine", "python-node", "ffmpeg") or a distro image reference. Default "base". */
+	/**
+	 * Official template ("@nocket/base", "@nocket/alpine" or the aliases "base", "alpine")
+	 * or a distro image reference ({ url, sha256? } / { path }). Defaults to
+	 * "@nocket/base" unless a named storage is resumed.
+	 */
 	template?: TemplateRef;
 	/** Guest memory in MiB (integer, 64–65536). Default 512. */
 	memoryMiB?: number;
@@ -42,9 +48,9 @@ export interface BootOptions {
 	policy?: NetworkPolicy;
 	/** Host filesystems mounted in the guest. `/work` is always mounted (empty MemoryFs by default). */
 	mounts?: Record<string, FsSource>;
-	/** Progress listener for boot, template installation and snapshot steps. */
+	/** Progress listener for boot, template preparation and distro download steps. */
 	onProgress?: (event: ProgressEvent) => void;
-	/** Cancels boot, template installation and snapshot building. */
+	/** Cancels boot and distro downloads. */
 	signal?: AbortSignal;
 }
 
@@ -150,12 +156,12 @@ export interface Endpoint {
 export type MachineState = "running" | "stopped";
 
 export interface MachineInfo {
-	readonly name: "vmly";
-	/** vmly package version. */
+	readonly name: "nocket";
+	/** nocket package version. */
 	readonly version: string;
 	/** Pinned unkernel engine version. */
 	readonly engine: string;
-	/** Template label ("base", "alpine", "python-node", "ffmpeg" or "custom"). */
+	/** Canonical template label ("@nocket/base", "@nocket/alpine" or "custom"). */
 	readonly template: string;
 	/** Actual guest memory in MiB. */
 	readonly memoryMiB: number;

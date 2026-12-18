@@ -1,5 +1,5 @@
 /**
- * Error model for vmly.
+ * Error model for nocket.
  *
  * Every failure surfaced by the public API is a `MachineError` with a stable
  * `code`, a human-readable `message`, an optional actionable `hint`, and the
@@ -17,6 +17,7 @@ export type MachineErrorCode =
 	| "E_IO"
 	| "E_NETWORK"
 	| "E_SNAPSHOT"
+	| "E_STORAGE"
 	| "E_PATH"
 	| "E_INTERNAL";
 

@@ -1,0 +1,499 @@
+# Nocket — Design
+
+**Date:** 2026-12-18
+**Status:** Approved (M1 and M2 implemented — 0.2.0)
+**Repo:** `mavec-ai/nocket` · **npm:** `nocket`, `@nocket/core`, `@nocket/web`
+
+## 1. Intent
+
+Nocket is a **portable Linux machine in WebAssembly for many purposes**, delivered as
+packages. One engine, one small API, every platform: CLI, Node SDK, browser SDK, and
+later Android, iOS, React Native and Flutter.
+
+It is inspired by the _form_ of pi (a minimal, extensible agent harness) — unified,
+minimalist, extensible — not by its domain. Nocket is not an agent; an agent is one
+extension/use case among many (a web playground, a portable dev box, a sandbox for
+plugins, education, CI).
+
+**One-line vision:** _A portable Linux VM, anywhere. Small core, strong defaults,
+everything else an extension._
+
+## 2. Goals
+
+- `Machine.boot()` works with zero configuration on every supported platform.
+- One API shape and one semantic model everywhere: TS/JS (Node + browser), and,
+  in later milestones, Swift and Kotlin with the same method names and result shapes.
+- A portable Linux userland with a real package manager (`apk`) and unmodified
+  aarch64 binaries: `python3`, `node`, `npm`, `ffmpeg`.
+- **Two honest base templates** — `@nocket/base` (alias `base`) and `@nocket/alpine`
+  (alias `alpine`). Packages are installed inside the machine; there are no hidden
+  package recipes.
+- Persistent storage that is safe by default: a named disk belongs to one template
+  base, carries metadata, and is locked while a machine has it open.
+- Clean, typed errors with stable codes and actionable hints.
+- Clean licensing boundary: our packages MIT, engine GPL-2.0-or-later with source offer.
+
+## 3. Non-goals (v0.1 / M1)
+
+- Desktop UI, GL/Vulkan/VA-API, USB, Bluetooth, serial, Tailscale, camera, sound.
+- Agent harness / LLM loops (agent adapters are examples/extensions).
+- Old engines without JSPI (iOS < 27, Chromium < 137, Firefox < 153, Safari < 27,
+  Node < 24.20).
+- IPv6, inbound connections, Windows-specific testing.
+- Built-in package recipes (`python-node`, `ffmpeg`, …), template snapshot caches and
+  package markers — removed in 0.2.0.
+- Persistent browser storage and browser download of `@nocket/alpine` (next milestone).
+- Native mobile shells (M2/M3): Android library, iOS Swift Package, RN, Flutter.
+
+## 4. Anti-goals
+
+- A fat core or platform-specific API drift.
+- Hidden magic: silent downloads, silently discarded data, silently ignored options,
+  magically preinstalled package sets.
+- Empty or thin packages that only re-export (`types`, `utils`, `config`, …).
+- Coupling to one agent framework or one LLM provider.
+
+## 5. Constraints
+
+- **Engine:** `unkernel` (npm, pinned `0.3.0-261211-8c60aa6`) — Linux 7.3 compiled to
+  wasm (`arch/wasm`, real MMU) + kwemu aarch64 emulator/JIT. License
+  `MIT AND GPL-2.0-only`. Requires JSPI.
+- **Runtime:** Node >= 24.20 (JSPI), browsers with JSPI. Bun 1.4+ may work as a runtime
+  (JSPI shipped), but Node is the tested target; Bun is the package manager/tooling.
+- **Engine facts that shape the design** (verified on `unkernel@0.3.0-261211-8c60aa6`,
+  Node 24.24.0, macOS 26.3 arm64):
+  - Base shell boots in ~50 ms; Alpine boots in ~50 ms; restore from snapshot ~35–190 ms.
+  - Snapshots cannot include disks that keep writes in memory only (`snapshot: true`).
+  - A snapshot records devices, CPU count and mounts: restoring requires the same
+    devices (display/sound/net/… present or not, network MAC), same CPU count, same
+    mount paths. `memoryMiB` is ignored on restore.
+  - Snapshot restore with a persistent data disk requires the disk to be unchanged
+    since the snapshot (write generation). If the disk was written after the snapshot,
+    restore fails with the disk named. `forkDisks` is not in the 0.3.0 package.
+  - Guest network is a user-mode stack with a pluggable `NetBackend` (`connect`,
+    `lookup`, optional `udp`, `ping`). `directBackend()` gives real host sockets.
+  - `policyBackend(inner, policy)` wraps a backend with an allow/deny policy, sniffing
+    TLS SNI / HTTP Host on the sniff ports. `fetchRoutes` exists for browser routes.
+  - Programs run through the guest's kwtty over vsock: `kernel.exec()` resolves with
+    `{ stdout, stderr, exitCode, signal }` (non-zero exit resolves); `kernel.spawn()`
+    returns a streaming subprocess on pipes or a pty; `kernel.connect(port)` opens a
+    raw TCP stream to a guest loopback server; `kernel.fetch()` speaks HTTP to it.
+  - On distro images the default user is `user` (1000) with passwordless `sudo`;
+    `apk` starts with the `main` repository only. `python3` and `nodejs` are in
+    `main`; `npm` and `ffmpeg` are in `community`. `/etc/kw-apk-enable` (run as the
+    default user; it re-execs `sudo -n` when needed) appends the lazy `community`
+    repository listed in `/etc/kw-apk-lazy`. Root commands can pass `user: "root"`.
+  - A persistent data disk is an ext4 image (`kwdata`) created sparse (4 GiB) from the
+    datadisk template bundled in the kernel module (`bundledBoot(module).datadisk`,
+    `createImageFromKwsparse(path, datadisk)`). With a distro, the root overlay lives on
+    that disk under `/data/distros/<name>/`, so installed packages persist.
+  - `fetchDistro("alpine", { cacheDir })` downloads and verifies the ~2.5 MB Alpine
+    image into `<cacheDir>/<tag>/alpine.erofs` with an `alpine.erofs.verified` sidecar
+    and `<cacheDir>/<tag>/distros.json`; the Node runtime passes
+    `<cache>/distros` as `cacheDir`.
+
+## 6. Principles
+
+1. **Unified** — one core, one API, one semantics. Platform differences live behind
+   runtime adapters, never in the public API.
+2. **Minimalist** — one noun (`Machine`), a small set of verbs, headless by default.
+   Every option is optional; defaults are good. No recipes, no magic package sets.
+3. **Extensible** — adapters (`NetBackend`, `Fs`), distro image templates, examples and
+   future platform shells plug in without changing the core.
+4. **Clean** — typed errors (`MachineError` with stable codes + hints), frozen public
+   export surface, no hidden side effects, no thin packages.
+5. **Beautiful, boring UX** — one line to boot, one line to run, readable progress,
+   concise help with examples, consistent output.
+
+## 7. Architecture
+
+```
+shells:   nocket (CLI + Node SDK)   @nocket/web (browser)   [M2+: Android · iOS · RN · Flutter]
+                     └──────────────────┬──────────────────┘
+@nocket/core (TS, MIT) — universal, platform-neutral
+  Machine: boot · exec · spawn · shell · fs · snapshot · restore · reset · expose · stop
+  Runtime adapter interface · official templates · storage contract · network policy · error model
+                     └──────────────────┬──────────────────┘
+host runtime: unkernel JS SDK (MIT, pinned 0.3.0-261211-8c60aa6)
+  createKernel · NetStack/NetBackend · disks · mounts (9p) · snapshots · kwtty · fetchDistro
+                     └──────────────────┬──────────────────┘
+engine: unkernel.wasm (GPL-2.0) — Linux 7.3 wasm + kwemu/JIT + drivers + initramfs
+```
+
+Only downward dependencies. `@nocket/core` imports only universal exports and types from
+`unkernel` plus one platform-specific piece: nothing. Platform packages construct a
+`Runtime` and call `createNocket(runtime)` which returns a `Machine` class bound to it.
+
+### 7.1 Packages (dense, not scattered)
+
+| Package         | npm name       | Responsibility                                                                                                                                         |
+| --------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `packages/core` | `@nocket/core` | Universal `Machine` implementation, error model, official templates, storage & runtime contracts, policy, fs API. Runtime dependency: `unkernel` only. |
+| `packages/cli`  | `nocket`       | Node runtime adapter (storage disks/locks, distro cache, host endpoints) + Node SDK entry + `nocket` binary (`shell`, `run`, `template`).              |
+| `packages/web`  | `@nocket/web`  | Browser runtime adapter, browser entry, self-contained browser bundle + `unkernel.wasm`.                                                               |
+
+Deliberately **not** created: `types`, `utils`, `config`, `templates`, `headless`,
+a separate `cli` vs `node` package, or per-adapter packages. Future shells
+(`android`, `ios`, `react-native`, `flutter`, `desktop`) arrive in M2–M4 as real,
+tested packages only.
+
+### 7.2 Public API
+
+```ts
+import { Machine } from "nocket"; // Node (also "@nocket/web" in browsers)
+
+const vm = await Machine.boot(); // @nocket/base shell, ephemeral, default net
+const alpine = await Machine.boot({ template: "@nocket/alpine" }); // alias "alpine" works too
+await alpine.exec("/etc/kw-apk-enable && sudo apk add --no-cache python3 nodejs npm");
+
+const r = await alpine.exec("python3 -c 'print(6 * 7)'"); // string → sh -lc, cwd /work
+const r2 = await alpine.exec("python3", ["-c", "print(1)"]); // file + args, no shell
+// r: { stdout: string; stderr: string; exitCode: number | null; signal: number | null }
+
+const p = await vm.spawn("npm", ["start"]); // pipes; stdout/stderr ReadableStream
+const t = await vm.shell({ cols: 80, rows: 24 }); // pty login shell (Terminal)
+await vm.fs.write("/work/notes.txt", "hello"); // /work is the shared folder
+const snap = await vm.snapshot(); // stops the machine at a consistent point
+await vm.restore(snap); // resumes it
+const ep = await vm.expose(3000); // Endpoint: url? + fetch() + close()
+await vm.reset(); // fresh boot with the original options
+await vm.stop(); // graceful poweroff, fallback to stop
+```
+
+**`Machine.boot(options?: BootOptions)`**
+
+| Option       | Type                                                                                       | Default              | Notes                                                                                                             |
+| ------------ | ------------------------------------------------------------------------------------------ | -------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `template`   | `"@nocket/base" \| "@nocket/alpine" \| "base" \| "alpine" \| { url, sha256? } \| { path }` | `"@nocket/base"`     | Official templates or a distro image reference (7.3). Omit it with named `storage` to resume the stored template. |
+| `memoryMiB`  | integer 64–65536                                                                           | `512`                | Freely chosen for every template.                                                                                 |
+| `cpus`       | integer 1–16                                                                               | `1`                  |                                                                                                                   |
+| `storage`    | `"ephemeral" \| "persist" \| { name }`                                                     | `"ephemeral"`        | `persist` names the disk after the template base (`base`, `alpine`, `custom`). See 7.4.                           |
+| `net`        | `"auto" \| "off" \| NetBackend`                                                            | `"auto"`             | Node auto = host sockets (`directBackend()`); web auto = off.                                                     |
+| `policy`     | `{ allow?: string[]; deny?: string[] } \| NetPolicy`                                       | —                    | Applied to the network backend (7.6).                                                                             |
+| `mounts`     | `Record<string, FsSource>`                                                                 | `/work` = `MemoryFs` | `/work` always exists; host folders are mounted explicitly.                                                       |
+| `onProgress` | `(event: ProgressEvent) => void`                                                           | —                    | `{ stage, detail? }`.                                                                                             |
+| `signal`     | `AbortSignal`                                                                              | —                    | Cancels boot and distro downloads.                                                                                |
+
+`ProgressEvent.stage`: `"support" | "template" | "download" | "boot" | "ready"`.
+Unknown boot options and unknown `storage`/template-reference fields are rejected with
+`E_OPTION` — nothing is silently ignored. `info.template` is the canonical label
+(`"@nocket/base"`, `"@nocket/alpine"` or `"custom"`).
+
+**`Machine` members:** `exec`, `spawn`, `shell`, `fs` (`read`, `readText`, `write`,
+`list`), `snapshot`, `restore`, `reset`, `expose`, `stop`, `info` (read-only),
+`state` (`"running" | "stopped"`).
+
+**Runtime contract (`@nocket/core`):**
+
+- `Runtime`: `name`, `version`, `engineVersion`, `supports: { storage, hostEndpoints }`,
+  `checkSupport()`, `createKernel()`, `resolveDistro()`, `defaultNet?()`,
+  `createEndpoint?()`, `cacheDir?()`, `storage?` — and, on the Node runtime,
+  `templateInstalled()`, `installTemplate()`, `removeTemplate()`.
+- `RuntimeStorage`: `inspect(name)` → `{ name, base, template } | undefined` (never
+  locks) and `open(name, { base, template })` → `RuntimeStorageLease { disks, info, release() }`.
+- There is no template snapshot store and no recipe/marker machinery in the contract.
+
+### 7.3 Templates
+
+Nocket ships **exactly two official templates** (single source of truth in
+`packages/core/src/templates.ts`):
+
+| Name             | Alias    | Base   | What it is                                                                                              |
+| ---------------- | -------- | ------ | ------------------------------------------------------------------------------------------------------- |
+| `@nocket/base`   | `base`   | base   | Base shell: busybox and unkernel's guest tools, no distro image. Instant and offline.                   |
+| `@nocket/alpine` | `alpine` | alpine | Alpine Linux 3.24 from the engine's distro image, with `apk`. Image downloaded/verified once (~2.5 MB). |
+
+- Aliases are canonicalized at validation: `validateTemplateRef("alpine")` →
+  `"@nocket/alpine"`. Unknown names fail with `E_TEMPLATE` listing the official names.
+- `python-node` and `ffmpeg` are **not** templates. They fail with `E_TEMPLATE` and a
+  hint to boot `@nocket/alpine`, run `/etc/kw-apk-enable` (adds Alpine's community
+  repository, needed for `npm` and `ffmpeg`) and install packages with `sudo apk add …`.
+- There are no recipes, no package markers, no template snapshot cache and no
+  `nocket template build` command. Installed packages simply live in the machine (RAM
+  overlay for ephemeral runs, persistent storage disk otherwise).
+- `@nocket/alpine` boot: open/lock storage first (fail fast on mismatch/in-use), then
+  resolve the image through `runtime.resolveDistro("alpine", onProgress, signal)`
+  (`fetchDistro` in the Node runtime, cached under `<cache>/distros/<tag>/alpine.erofs`
+  with `.verified` and `<tag>/distros.json`). Progress `download` details:
+  total/percent, then `"cached"` or `"downloaded"`.
+- Distro image references: `{ url, sha256? }` — HTTPS only, optional SHA-256, works in
+  the browser — or `{ path }` — Node only, validated by the Node runtime. Both are
+  cold boots with no packages and `info.template === "custom"`; their storage base is
+  `custom`.
+- Node template helpers (used by the CLI; canonical names and aliases accepted):
+  - `templateInstalled(name)`: `@nocket/base` → always `true`; `@nocket/alpine` → true iff
+    a cached `alpine.erofs` exists under `<cache>/distros/*/`.
+  - `installTemplate(name)`: `@nocket/base` no-op; `@nocket/alpine` → `fetchDistro` (downloads
+    and verifies if missing, uses the cache otherwise, no VM boot).
+  - `removeTemplate(name)`: `@nocket/base` → `E_OPTION` ("built in and cannot be
+    removed"); `@nocket/alpine` → removes cached `alpine.erofs`, `alpine.erofs.*`
+    sidecars/partials; returns whether anything was removed. Other cached distros and
+    `distros.json` are kept.
+
+### 7.4 Storage
+
+Persistent storage is a named, sparse 4 GiB ext4 data disk created from the engine
+bundle (`datadisk` template via `createImageFromKwsparse`). Layout in the Node runtime:
+
+```
+<cache>/storage/<name>.img    data disk
+<cache>/storage/<name>.json   metadata: { version: 1, name, base, template, createdAt }
+<cache>/storage/<name>.lock   lock: { pid, token, createdAt } (atomic link, mode 0o600)
+```
+
+- Storage names: `^[a-z0-9][a-z0-9._-]{0,63}$/i`; invalid → `E_OPTION`.
+- `storage: "persist"` → storage name equal to the template base (`base`, `alpine`,
+  `custom`). `storage: { name }` → that name. `storage: "ephemeral"` → no disk.
+- **Resume semantics (core, in `prepareRuntimeState`):**
+  1. `template` absent + `storage` ephemeral/persist → `@nocket/base`.
+  2. `template` absent + `storage: { name }` → `runtime.storage.inspect(name)`; existing
+     official metadata resumes its template (`@nocket/base` or `@nocket/alpine`); existing
+     `custom` metadata → `E_STORAGE` with a hint to pass the same image again; missing
+     storage → `@nocket/base`.
+  3. `template` present → validated/canonicalized; `storage: { name }` opens with that
+     base/template.
+- **Metadata validation:** missing image with metadata, image without metadata (orphan),
+  unreadable/corrupt JSON, invalid schema (unknown base, template not matching base,
+  wrong name, missing or unparseable createdAt) → `E_STORAGE`; never ignored or
+  silently recreated. A failed image creation removes the partial `.img`; a failed
+  metadata write removes the new image.
+- **Locking:** `open()` creates the lock atomically with its complete JSON content: a
+  unique temp file is hard-linked into place (`link()` fails with `EEXIST` if the lock
+  exists), so readers never see an empty/half-written lock; filesystems without hard
+  links fall back to `open("wx")` + write and verify the path still holds their content
+  before succeeding, and readers give empty/unparseable lock files a short grace period
+  before treating them as stale. An existing lock whose PID is
+  alive (including the same process) → `E_STORAGE` "in use by process N" with a hint.
+  A lock whose PID is dead or whose file is corrupt is stale and reclaimed under a
+  short-lived claim file (`.<name>.lock.claim`, created the same atomic way): the
+  reclaimer re-checks that it still holds the claim, atomically renames the stale lock
+  to a unique tomb, verifies the captured file still has the stale content it
+  inspected (restoring it via hard link — or an exclusive recreate on filesystems
+  without hard links — instead of deleting if a fresh lock replaced it), and only then
+  creates its own lock. A claim left by a dead process is reclaimed the same verified
+  way; a fresh claim captured by mistake is restored, never deleted.
+  If reclaim does not finish in 5 s the caller gets `E_STORAGE` "busy". `release()`
+  removes the lock only if its token matches and is idempotent; `inspect()` never locks.
+- **`inspect()` validation:** like `open()`, it rejects corrupt/invalid metadata,
+  metadata whose disk image is missing, and an orphan disk image without metadata
+  (`E_STORAGE`) — it only skips locking/creation.
+- **Mismatch:** opening an existing storage with a different base/template →
+  `E_STORAGE` `storage "<name>" belongs to <label>, not <requested>` with a hint to
+  boot the stored template or use another name. Checked before any template download.
+- **Lease lifecycle (core):** the lease is acquired in `prepareRuntimeState` and held
+  while the kernel runs. Released on `stop()`, successful `snapshot()`, natural guest
+  exit, failed boot, and before `reset()`/`restore()` reopen it; `restore()` reacquires
+  the lease and revalidates disks (may fail with `E_STORAGE`). `reset()` re-runs the
+  full boot preparation, including storage resume.
+- Base shell: the data disk is mounted at `/data` (writable by root; default user via
+  `sudo`). Alpine: the data disk also carries the root overlay under
+  `/data/distros/alpine/`, so installed packages persist.
+- Web: no persistent storage yet (`supports.storage === false`, `runtime.storage`
+  undefined); `"persist"`/`{ name }` fail with `E_UNSUPPORTED` before booting.
+
+### 7.5 Snapshots, restore, reset, stop
+
+- `snapshot()` requires a running machine; it snapshots with `stop: true` (the machine
+  stops at a consistent point), encodes with `encodeSnapshot`, releases the storage
+  lease, and returns `Snapshot { bytes, fingerprint, memoryMiB, cpus }`. Disks that
+  keep writes in memory only are refused by the engine → `E_SNAPSHOT` with hint.
+  `restore()` resumes from the same boot configuration (distro, mounts, disks, devices)
+  and wraps engine failures (missing mount, device mismatch, CPU mismatch, disk changed)
+  as `E_SNAPSHOT` with the engine's reason as message.
+- `restore(snapshot | Uint8Array)` works on a stopped machine (and stops a running one
+  first). `Snapshot.bytes` alone is sufficient input. Storage disks are reopened and
+  their lease reacquired; an in-use storage rejects with `E_STORAGE`.
+- Persistent data disks make older snapshots invalid once written after the snapshot
+  (engine rule); the error is surfaced verbatim, never silently retried.
+- `reset()` stops the machine and boots again from its original options (including a
+  storage resumed without a template). In-memory and root-overlay changes are gone;
+  persistent storage is kept (it is a disk, not RAM).
+- `stop()` attempts a graceful poweroff and falls back to `kernel.stop()` after 2 s.
+  Idempotent; releases the storage lease.
+- Lifecycle operations (`stop`, `reset`, `restore`, `snapshot`, `expose`) are
+  serialized per machine: concurrent calls run one after another, never racing
+  kernels, disks, leases or endpoints.
+
+### 7.6 Network & policy
+
+- `net: "auto"` → Node: `directBackend()` (real sockets, real DNS, UDP, half-close);
+  web: off. `net: "off"` → no network device. `net: <NetBackend>` uses a user backend.
+  A user backend is wrapped per kernel in a managed facade: the engine closing the
+  kernel's network tears down the connections opened through that facade without
+  closing the user's backend, so `restore()` and `reset()` keep working with the same
+  backend. Default backends are created fresh per kernel.
+- `policy`: an object `{ allow?: string[], deny?: string[] }` compiles to a `NetPolicy`.
+  Matching uses the sniffed name (TLS SNI / HTTP `Host`), the last DNS name resolved
+  for the destination, and the destination IP. Rules are exact hostnames/IPs or
+  `*.suffix` wildcards; deny wins; unknown fields are rejected (`E_OPTION`).
+  - When `allow` is present everything unmatched is refused (fail closed). If the
+    match is on the **sniffed name**, the verdict returns `{ host: name }`, so the
+    inner backend connects to the authorized name rather than the guest-chosen IP —
+    forging an allowed SNI/Host cannot redirect a connection to an arbitrary IP.
+    Matches on the last resolved DNS name or on an explicit IP are already bound to
+    the destination the backend resolved or was given.
+  - A `deny`-only rule filters names visible in DNS, SNI and `Host`; it is not a
+    complete egress boundary (the guest can still reach an unlisted IP directly).
+    Use `allow` for an enforceable allow list.
+  - A function `(info) => boolean | { host?, port? }` is passed through unchanged as
+    the engine's `NetPolicy`.
+- Policies wrap the backend with `policyBackend(backend, policy)`. Without `policy`,
+  the backend is used as-is.
+
+### 7.7 Filesystem (`machine.fs`)
+
+`fs` exposes the **host mounts** (`/work` and any `mounts`), not the guest root FS.
+Paths are guest-absolute and normalized; anything outside a mount is `E_PATH`.
+Operations: `read(path): Promise<Uint8Array>`, `readText(path): Promise<string>`,
+`write(path, data: string | Uint8Array): Promise<void>`, `list(path): Promise<FsEntry[]>`
+(`{ name, type: "file" | "dir" | "symlink" }`, without `.`/`..`). Implemented over the
+generic `Fs` interface (`getattr`, `readdir`, `open`, `create`/`open` write,
+`FsFile.read/write`). Plain object trees in `mounts` are wrapped in `MemoryFs`.
+Guest writes reach hosts immediately; host writes reach the guest within ~1 s (9p
+attribute cache, engine behavior — documented, tested with a wait).
+
+### 7.8 Expose
+
+`expose(port)` returns an `Endpoint { port, url?, fetch(path?, init?), close() }`.
+
+- Node runtime opens a real loopback TCP server on an ephemeral port that proxies each
+  connection to the guest's `127.0.0.1:port` through the engine's kwtty CONNECT;
+  `url` is `http://127.0.0.1:<hostPort>`; `fetch` goes through that URL. Connections
+  apply backpressure and are tracked/closed with the endpoint.
+- Web runtime has no host sockets: `url` is `undefined`, `fetch` calls the engine's
+  HTTP-over-vsock `kernel.fetch("http://guest:<port><path>")`.
+- Endpoints are closed on `stop()`, `reset()`, `restore()`.
+
+### 7.9 Errors
+
+`MachineError extends Error` with `code`, human `message`, optional `hint`, `cause`.
+
+| Code            | Meaning                                                                                          |
+| --------------- | ------------------------------------------------------------------------------------------------ |
+| `E_UNSUPPORTED` | Engine/device/platform lacks a capability (JSPI missing, option unsupported on platform)         |
+| `E_OPTION`      | Invalid option or invalid use in the current state (machine stopped, bad path, bad number)       |
+| `E_TEMPLATE`    | Unknown template, packages that are not templates, distro image unavailable/download failure     |
+| `E_BOOT`        | Kernel boot failure not covered by a more specific code                                          |
+| `E_TIMEOUT`     | Command timeout                                                                                  |
+| `E_ABORTED`     | Aborted through `signal`                                                                         |
+| `E_NOT_FOUND`   | Program or file not found                                                                        |
+| `E_IO`          | Filesystem/IO failure                                                                            |
+| `E_NETWORK`     | Guest/server connection failure (`expose` proxy, refused, reset)                                 |
+| `E_SNAPSHOT`    | Snapshot/restore rejected (disk changed, device/mount mismatch, bad bytes)                       |
+| `E_STORAGE`     | Named storage failure: in use, base/template mismatch, missing image, orphan image, bad metadata |
+| `E_PATH`        | Path outside host mounts or invalid                                                              |
+| `E_INTERNAL`    | Unexpected error (always carries `cause`)                                                        |
+
+Guest non-zero exits are **not** errors; they resolve with `exitCode`.
+
+### 7.10 CLI
+
+```
+nocket                              # interactive login shell (default template @nocket/base)
+nocket run "<command>"              # one command, streams stdout/stderr, propagates exit code
+nocket run --json "<command>"       # prints {"stdout","stderr","exitCode","signal"}
+nocket template list                # official templates + status: built-in / installed / not installed
+nocket template install <name>      # download the alpine image (base: "built in — nothing to install")
+nocket template remove <name>       # remove downloaded template artifacts (base: error)
+nocket --help | --version
+```
+
+Flags: `-t, --template <name>`, `--memory <MiB>`, `--cpus <n>`, `--storage <name>`
+(persistent named storage for this invocation), `--workdir <dir>` (mounted at `/work`,
+default: current directory for `nocket` / `nocket run`, symlinks resolved), `--ephemeral`
+(force ephemeral storage), `--no-net`, `--port <guestPort>` (repeatable; interactive
+shell only), `--json` (`run` only), `-q, --quiet`, `--version`, `--help`. Template
+commands accept only `-q, --quiet`. Unknown flags/arguments → `E_OPTION`-style usage
+error exit 2 with hint.
+
+- Default storage for the CLI is **ephemeral** (like `npx unkernel`); a one-line banner
+  says so and hints `--storage <name>` for persistence.
+- `--storage <name>` without `--template` resumes the stored template (core storage
+  resume semantics); `--template` without `--storage` is ephemeral. `--storage` and
+  `--ephemeral` conflict. Template flags are validated before boot; a storage
+  mismatch/in-use error is reported before any download. Because `--template` only
+  accepts official names/aliases, a storage created from a custom `{ url }`/`{ path }`
+  image cannot be resumed on the CLI: it fails with `E_STORAGE` and a hint pointing to
+  the Node SDK (pass the same template) or another storage name.
+- `nocket run` streams stdout/stderr through `spawn()` as data arrives (no output
+  buffer limit, real ordering); `--json` runs through `exec()` and prints the one
+  JSON line. `SIGINT`/`SIGHUP`/`SIGTERM` stop the machine and exit `128 + signal`.
+- `nocket` interactive: raw stdin forwarded to the guest pty, output written to stdout,
+  `Ctrl-]` quits gracefully (exit 0), external `SIGINT`/`SIGHUP`/`SIGTERM` quit with
+  `128 + signal`; the terminal (raw mode) is always restored, and resize is forwarded.
+- Exit codes: `nocket run` propagates the guest exit code (signal-ended → `128 + signal`);
+  CLI/option/boot/template/storage failures exit `1`, usage errors `2`, aborted
+  (`--signal`) `130`, timeout `124`.
+- Colors/ANSI only when `stderr`/`stdout` is a TTY (`NO_COLOR` respected); `--quiet`
+  suppresses the banner/progress; progress is a single rewritten stderr line.
+- Help is short, with examples at the bottom (two templates + apk workflow).
+
+### 7.11 Web
+
+`@nocket/web` exports `Machine`, `MachineError`, `isMachineError`, `OFFICIAL_TEMPLATES`,
+`officialTemplate`, types and re-exports `MemoryFs`, `wispBackend`, `fetchRoutes` for
+convenience. Browser support: JSPI required (Chrome/Edge 137+, Firefox 153+, Safari
+27+). `Machine.boot()` boots the base shell inline. `template: { url }` cold-boots a
+hosted distro image. Ephemeral storage, snapshots, `/work` `MemoryFs`,
+`expose().fetch`, policy and custom net backends work; `@nocket/alpine` (no hosted image:
+`E_TEMPLATE` hint suggests `{ url }` or `@nocket/base`) and persistent storage
+(`E_UNSUPPORTED` before boot) are rejected with hints (M2 next). Host image `{ path }`
+is rejected by the web runtime with `E_UNSUPPORTED`. The build emits
+`dist/index.mjs` (with chunks, `unkernel` inlined) plus `dist/unkernel.wasm` next to
+it; browser usage is one module import from `dist/`.
+
+### 7.12 Tooling & repository
+
+- Bun workspaces (package manager), Turborepo (task graph + cache), Changesets
+  (lockstep versions), Biome (format + lint), TypeScript 5.9.3 (types; TS 7 triggers a
+  tsdown experimental warning), tsdown (bundles and declarations; web bundle inlines
+  `unkernel` and copies `unkernel.wasm`).
+- Node >= 24.20 for runtime and tests (`.nvmrc` 24.24.0); tests run with `node --test`
+  directly on TypeScript sources (erasable syntax only).
+- Repo layout:
+
+```
+package.json · turbo.json · biome.json · tsconfig.base.json · .nvmrc · LICENSE
+packages/core   @nocket/core    src/ test/
+packages/cli    nocket          src/ test/
+packages/web    @nocket/web     src/ test/ scripts/
+examples/       node.mjs (after build) · web.html
+docs/           superpowers/specs · superpowers/plans
+.github/workflows/ci.yml
+```
+
+- Engine fork `mavec-ai/unkernel` (GPL-2.0) is a CI follow-up: the packages pin the
+  published `unkernel` package and record it in `THIRD-PARTY.md` + `LICENSE`. `nocket`
+  itself is MIT.
+
+## 8. Milestones
+
+- **M0 — Engine pin:** pin `unkernel@0.3.0-261211-8c60aa6`, record license/source offer.
+  Forking and CI-building the engine from patches is a follow-up on Linux CI.
+- **M1 — Core implementation (0.1.0):** `@nocket/core`, `nocket` (Node SDK + CLI),
+  `@nocket/web`, built-in templates, tests, docs, CI.
+- **M2 — Two-template refactor & storage safety (0.2.0):** only `@nocket/base` and
+  `@nocket/alpine`; `E_STORAGE` with metadata, locking and resume semantics; streaming
+  `run`; signal-safe interactive shell; policy SNI/Host binding; managed net backend
+  facade; fresh review fixes.
+- **M2 next — Android & browser persistence:** Kotlin library, headless WebView host
+  with COOP/COEP, native socket `NetBackend` over a socket bridge, lifecycle
+  snapshot/resume, IndexedDB/OPFS storage, hosted Alpine image for the browser.
+- **M3 — iOS:** Swift Package (`WKWebView`, `WKURLSchemeHandler`, `Network.framework`
+  backend).
+- **M4 — Extensions & wrappers:** community templates under `@user/*`, plugin API,
+  desktop extension (display/input/sound/GL), React Native wrapper, Flutter plugin,
+  agent adapter examples.
+
+## 9. Risks & open decisions
+
+- Engine API drift: pinning protects us; upgrades are explicit tasks with the
+  integration suite as the gate.
+- `@nocket/alpine` depends on downloading the engine's distro image from its release
+  location on first use; `nocket template install @nocket/alpine` pre-fetches it, and
+  `{ url, sha256 }` / `{ path }` allow self-hosted images.
+- Storage metadata is a versioned on-disk format (`version: 1`); future format changes
+  must migrate or reject cleanly (never silently reinterpret).
+- Web has no persistent storage or Alpine download yet; it rejects both with typed
+  errors and hints until the next milestone.
+- Native shells are honestly out of current scope.

@@ -1,12 +1,11 @@
 /**
- * Browser runtime for vmly: the pinned unkernel engine with inline
- * execution in the page (no Web Worker requirement), vsock fetch endpoints
- * and no host storage. Recipe snapshots and persistent storage are Node
- * features for now.
+ * Browser runtime for nocket: the pinned unkernel engine running inline in the
+ * page (no Web Worker requirement), vsock fetch endpoints and no host
+ * storage. Persistent storage is a Node feature for now.
  */
 
-import type { Runtime } from "@vmly/core";
-import { MachineError } from "@vmly/core";
+import type { Runtime } from "@nocket/core";
+import { MachineError } from "@nocket/core";
 import type { KernelHandle } from "unkernel";
 import enginePackageJson from "unkernel/package.json" with { type: "json" };
 import { checkSupport, createKernel } from "unkernel/web";
@@ -17,7 +16,7 @@ export function createWebRuntime(): Runtime {
 		name: "web",
 		version: packageJson.version,
 		engineVersion: enginePackageJson.version,
-		supports: { storage: false, snapshotTemplates: false, hostEndpoints: false },
+		supports: { storage: false, hostEndpoints: false },
 		async checkSupport() {
 			return checkSupport();
 		},
@@ -33,7 +32,7 @@ export function createWebRuntime(): Runtime {
 			return (await createKernel({
 				...options,
 				log: (message: string) => {
-					const debug = (globalThis as { VMLY_DEBUG?: boolean }).VMLY_DEBUG === true;
+					const debug = (globalThis as { NOCKET_DEBUG?: boolean }).NOCKET_DEBUG === true;
 					if (debug) {
 						console.log(`[engine] ${message}`);
 					}
@@ -42,14 +41,6 @@ export function createWebRuntime(): Runtime {
 		},
 		async resolveDistro() {
 			return undefined;
-		},
-		templateSnapshot: {
-			async get() {
-				return undefined;
-			},
-			async put() {
-				throw new MachineError("E_UNSUPPORTED", "template snapshots are not supported on web");
-			},
 		},
 	};
 }

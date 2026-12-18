@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -42,7 +43,7 @@ function runCli(
 }
 
 async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
-	const dir = await mkdtemp(join(tmpdir(), "vmly-cli-"));
+	const dir = await mkdtemp(join(tmpdir(), "nocket-cli-"));
 	try {
 		await fn(dir);
 	} finally {
@@ -50,42 +51,118 @@ async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
 	}
 }
 
-test("vmly --help prints usage with examples and exits 0", async () => {
+test("nocket --help prints usage with examples and exits 0", async () => {
 	const result = await runCli(["--help"]);
 	assert.equal(result.code, 0);
-	assert.match(result.stdout, /vmly — a portable Linux machine in WebAssembly/);
-	assert.match(result.stdout, /vmly run \[options\]/);
+	assert.match(result.stdout, /nocket — a portable Linux machine in WebAssembly/);
+	assert.match(result.stdout, /nocket run \[options\]/);
+	assert.match(result.stdout, /nocket template install <name>/);
+	assert.match(result.stdout, /@nocket\/base/);
+	assert.match(result.stdout, /@nocket\/alpine/);
 	assert.match(result.stdout, /Examples:/);
 	assert.equal(result.stderr, "");
 });
 
-test("vmly --version prints the package version", async () => {
+test("nocket --version prints the package version", async () => {
 	const result = await runCli(["--version"]);
 	assert.equal(result.code, 0);
-	assert.equal(result.stdout, "0.1.0\n");
+	assert.equal(result.stdout, "0.2.0\n");
 	assert.equal(result.stderr, "");
 });
 
-test("vmly template list prints the built-in templates", async () => {
-	const result = await runCli(["template", "list"]);
-	assert.equal(result.code, 0);
-	const lines = result.stdout.trimEnd().split("\n");
-	assert.equal(lines.length, 4);
-	assert.match(lines[0] ?? "", /^base\s+Base shell/);
-	assert.match(lines[1] ?? "", /^alpine\s+Alpine Linux/);
-	assert.match(lines[2] ?? "", /^python-node\s+.*python3, nodejs and npm/);
-	assert.match(lines[3] ?? "", /^ffmpeg\s+.*ffmpeg/);
-	assert.equal(result.stderr, "");
+test("nocket template list shows official templates and install status", async () => {
+	await withTempDir(async (cache) => {
+		const env = { NOCKET_CACHE_DIR: cache };
+		const fresh = await runCli(["template", "list"], { env });
+		assert.equal(fresh.code, 0);
+		assert.equal(fresh.stderr, "");
+		assert.equal(
+			fresh.stdout,
+			"@nocket/base    built-in       Base shell: busybox and the unkernel guest tools, no distro image\n" +
+				"@nocket/alpine  not installed  Alpine Linux 3.24 with apk; /etc/kw-apk-enable adds the community repo\n",
+		);
+		await mkdir(join(cache, "distros", "v-test"), { recursive: true });
+		await writeFile(join(cache, "distros", "v-test", "alpine.erofs"), "image");
+		const installed = await runCli(["template", "list"], { env });
+		assert.equal(installed.code, 0);
+		assert.equal(
+			installed.stdout,
+			"@nocket/base    built-in   Base shell: busybox and the unkernel guest tools, no distro image\n" +
+				"@nocket/alpine  installed  Alpine Linux 3.24 with apk; /etc/kw-apk-enable adds the community repo\n",
+		);
+	});
 });
 
-test("vmly run streams stdout and exits 0", async () => {
+test("nocket template install and remove handle base and cached alpine artifacts", async () => {
+	await withTempDir(async (cache) => {
+		const env = { NOCKET_CACHE_DIR: cache };
+		const installBase = await runCli(["template", "install", "@nocket/base"], { env });
+		assert.equal(installBase.code, 0);
+		assert.equal(installBase.stdout, "@nocket/base is built in — nothing to install\n");
+		assert.equal(installBase.stderr, "");
+		const installAlias = await runCli(["template", "install", "base"], { env });
+		assert.equal(installAlias.stdout, "@nocket/base is built in — nothing to install\n");
+
+		const removeBase = await runCli(["template", "remove", "base"], { env });
+		assert.equal(removeBase.code, 1);
+		assert.match(
+			removeBase.stderr,
+			/error: template @nocket\/base is built in and cannot be removed/,
+		);
+		assert.match(removeBase.stderr, /hint: Only downloaded distro images can be removed/);
+
+		const removeMissing = await runCli(["template", "remove", "@nocket/alpine"], { env });
+		assert.equal(removeMissing.code, 0);
+		assert.equal(removeMissing.stdout, "@nocket/alpine is not installed\n");
+
+		await mkdir(join(cache, "distros", "v-test"), { recursive: true });
+		await writeFile(join(cache, "distros", "v-test", "alpine.erofs"), "image");
+		await writeFile(join(cache, "distros", "v-test", "alpine.erofs.verified"), "{}");
+		const removed = await runCli(["template", "remove", "@nocket/alpine"], { env });
+		assert.equal(removed.code, 0);
+		assert.equal(removed.stdout, "removed @nocket/alpine\n");
+		assert.equal(existsSync(join(cache, "distros", "v-test", "alpine.erofs")), false);
+		const listed = await runCli(["template", "list"], { env });
+		assert.match(listed.stdout, /@nocket\/alpine {2}not installed {2}Alpine Linux/);
+	});
+});
+
+test("nocket explains that a custom-image storage is SDK-only", async () => {
+	await withTempDir(async (cache) => {
+		const dir = join(cache, "storage");
+		await mkdir(dir, { recursive: true });
+		await writeFile(
+			join(dir, "custom-img.json"),
+			JSON.stringify({
+				version: 1,
+				name: "custom-img",
+				base: "custom",
+				template: "custom",
+				createdAt: new Date().toISOString(),
+			}),
+		);
+		await writeFile(join(dir, "custom-img.img"), "image");
+		const result = await runCli(["run", "--storage", "custom-img", "true"], {
+			env: { NOCKET_CACHE_DIR: cache },
+		});
+		assert.equal(result.code, 1);
+		assert.match(
+			result.stderr,
+			/error: storage "custom-img" was created from a custom distro image/,
+		);
+		assert.match(result.stderr, /hint: .*Node SDK with the same \{ path \} or \{ url \} template/);
+		assert.match(result.stderr, /another storage name/);
+	});
+});
+
+test("nocket run streams stdout and exits 0", async () => {
 	const result = await runCli(["run", "echo hello"]);
 	assert.equal(result.code, 0);
 	assert.equal(result.stdout, "hello\n");
 	assert.equal(result.stderr, "", "non-TTY runs print no banner or progress");
 });
 
-test("vmly run propagates the guest exit code and stderr", async () => {
+test("nocket run propagates the guest exit code and stderr", async () => {
 	const failed = await runCli(["run", "exit 7"]);
 	assert.equal(failed.code, 7);
 	assert.equal(failed.stdout, "");
@@ -97,7 +174,7 @@ test("vmly run propagates the guest exit code and stderr", async () => {
 	assert.equal(errored.stderr, "err");
 });
 
-test("vmly run maps a guest command killed by a signal to 128 + signal", async () => {
+test("nocket run maps a guest command killed by a signal to 128 + signal", async () => {
 	const result = await runCli(["run", "kill -9 $$"]);
 	assert.equal(result.code, 137);
 	const json = await runCli(["run", "--json", "kill -9 $$"]);
@@ -105,7 +182,7 @@ test("vmly run maps a guest command killed by a signal to 128 + signal", async (
 	assert.deepEqual(JSON.parse(json.stdout), { stdout: "", stderr: "", exitCode: null, signal: 9 });
 });
 
-test("vmly run --json prints one JSON result line and keeps the exit code", async () => {
+test("nocket run --json prints one JSON result line and keeps the exit code", async () => {
 	const ok = await runCli(["run", "--json", "echo hi"]);
 	assert.equal(ok.code, 0);
 	assert.equal(ok.stderr, "");
@@ -129,14 +206,14 @@ test("vmly run --json prints one JSON result line and keeps the exit code", asyn
 	assert.equal(failed.stderr, "");
 });
 
-test("vmly run --quiet keeps output clean", async () => {
+test("nocket run --quiet keeps output clean", async () => {
 	const result = await runCli(["run", "--quiet", "echo quiet"]);
 	assert.equal(result.code, 0);
 	assert.equal(result.stdout, "quiet\n");
 	assert.equal(result.stderr, "");
 });
 
-test("vmly run mounts the working directory at /work", async () => {
+test("nocket run mounts the working directory at /work", async () => {
 	await withTempDir(async (dir) => {
 		await writeFile(join(dir, "local.txt"), "from-host-dir\n");
 		const read = await runCli(["run", "cat local.txt"], { cwd: dir });
@@ -149,7 +226,7 @@ test("vmly run mounts the working directory at /work", async () => {
 	});
 });
 
-test("vmly run --workdir mounts another folder at /work", async () => {
+test("nocket run --workdir mounts another folder at /work", async () => {
 	await withTempDir(async (dir) => {
 		await writeFile(join(dir, "hello.txt"), "hello-workdir\n");
 		const result = await runCli(["run", "--workdir", dir, "cat hello.txt"], {
@@ -165,15 +242,25 @@ test("vmly run --workdir mounts another folder at /work", async () => {
 	});
 });
 
-test("vmly run reports unknown templates and missing commands as errors", async () => {
+test("nocket run reports unknown templates and missing commands as errors", async () => {
 	const unknownTemplate = await runCli(["run", "--template", "nope", "true"]);
 	assert.equal(unknownTemplate.code, 1);
 	assert.equal(unknownTemplate.stdout, "");
 	assert.match(unknownTemplate.stderr, /error: unknown template: "nope"/);
 	assert.match(
 		unknownTemplate.stderr,
-		/hint: Use a built-in template \(base, alpine, python-node, ffmpeg\)/,
+		/hint: Official templates: @nocket\/base, @nocket\/alpine \(aliases: base, alpine\)/,
 	);
+
+	const legacyTemplate = await runCli(["run", "--template", "python-node", "true"]);
+	assert.equal(legacyTemplate.code, 1);
+	assert.match(legacyTemplate.stderr, /error: template "python-node" is not built in/);
+	assert.match(
+		legacyTemplate.stderr,
+		/hint: Boot @nocket\/alpine and install the packages yourself/,
+	);
+	assert.match(legacyTemplate.stderr, /\/etc\/kw-apk-enable/);
+	assert.match(legacyTemplate.stderr, /sudo apk add python3 nodejs npm/);
 
 	const missing = await runCli(["run", "definitely-not-a-command"]);
 	assert.equal(missing.code, 127);
@@ -193,7 +280,7 @@ test("usage errors exit 2 with hints", async () => {
 	const missingCommand = await runCli(["run"]);
 	assert.equal(missingCommand.code, 2);
 	assert.match(missingCommand.stderr, /error: missing command/);
-	assert.match(missingCommand.stderr, /vmly run "uname -a"/);
+	assert.match(missingCommand.stderr, /nocket run "uname -a"/);
 
 	const conflict = await runCli(["run", "--storage", "work", "--ephemeral", "true"]);
 	assert.equal(conflict.code, 2);
@@ -203,16 +290,80 @@ test("usage errors exit 2 with hints", async () => {
 	assert.equal(badMemory.code, 2);
 	assert.match(badMemory.stderr, /--memory must be an integer between 64 and 65536/);
 
-	const badTemplateBuild = await runCli(["template", "build", "nope"]);
-	assert.equal(badTemplateBuild.code, 2);
-	assert.match(badTemplateBuild.stderr, /error: unknown template: nope/);
+	const badTemplateInstall = await runCli(["template", "install", "nope"]);
+	assert.equal(badTemplateInstall.code, 2);
+	assert.match(badTemplateInstall.stderr, /error: unknown template: nope/);
+	assert.match(badTemplateInstall.stderr, /@nocket\/base, @nocket\/alpine/);
+
+	const removedBuild = await runCli(["template", "build", "base"]);
+	assert.equal(removedBuild.code, 2);
+	assert.match(removedBuild.stderr, /unknown template command: build/);
+	assert.match(removedBuild.stderr, /template list \| install <name> \| remove <name>/);
+});
+
+test("nocket run --storage persists files and resumes the stored template", async () => {
+	await withTempDir(async (cache) => {
+		await withTempDir(async (cwd) => {
+			const env = { NOCKET_CACHE_DIR: cache };
+			const first = await runCli(["run", "--storage", "work", "echo persist > /data/note.txt"], {
+				cwd,
+				env,
+			});
+			assert.equal(first.code, 0, first.stderr);
+			assert.ok(existsSync(join(cache, "storage", "work.json")));
+			assert.ok(existsSync(join(cache, "storage", "work.img")));
+			assert.equal(existsSync(join(cache, "storage", "work.lock")), false);
+
+			const second = await runCli(["run", "--storage", "work", "cat /data/note.txt"], { cwd, env });
+			assert.equal(second.code, 0, second.stderr);
+			assert.equal(second.stdout, "persist\n");
+
+			const mismatch = await runCli(
+				["run", "--template", "@nocket/alpine", "--storage", "work", "true"],
+				{ cwd, env },
+			);
+			assert.equal(mismatch.code, 1);
+			assert.match(
+				mismatch.stderr,
+				/error: storage "work" belongs to @nocket\/base, not @nocket\/alpine/,
+			);
+			assert.match(mismatch.stderr, /hint: Boot with @nocket\/base, or use another storage name\./);
+		});
+	});
+});
+
+test("concurrent runs on the same storage fail fast with E_STORAGE", async () => {
+	await withTempDir(async (cache) => {
+		await withTempDir(async (cwd) => {
+			const env = { NOCKET_CACHE_DIR: cache };
+			const lockPath = join(cache, "storage", "work.lock");
+			const first = runCli(["run", "--storage", "work", "sleep 4"], { cwd, env });
+			const deadline = Date.now() + 8000;
+			while (!existsSync(lockPath)) {
+				if (Date.now() > deadline) {
+					assert.fail("first nocket process never acquired the storage lock");
+				}
+				await new Promise((resolve) => setTimeout(resolve, 25));
+			}
+			const second = await runCli(["run", "--storage", "work", "echo second"], { cwd, env });
+			assert.equal(second.code, 1);
+			assert.match(second.stderr, /error: storage "work" is in use by process \d+/);
+			assert.match(second.stderr, /hint: Wait for the other nocket process to finish/);
+			const firstResult = await first;
+			assert.equal(firstResult.code, 0, firstResult.stderr);
+			assert.equal(existsSync(lockPath), false);
+			const third = await runCli(["run", "--storage", "work", "echo third"], { cwd, env });
+			assert.equal(third.code, 0, third.stderr);
+			assert.equal(third.stdout, "third\n");
+		});
+	});
 });
 
 test("the interactive shell refuses non-TTY stdin", async () => {
 	const result = await runCli([]);
 	assert.equal(result.code, 2);
 	assert.match(result.stderr, /error: the interactive shell needs a TTY/);
-	assert.match(result.stderr, /hint: Use: vmly run/);
+	assert.match(result.stderr, /hint: Use: nocket run/);
 });
 
 test("the built dist/cli.mjs bundle runs with the shebang intact", async () => {
@@ -228,7 +379,7 @@ test("the built dist/cli.mjs bundle runs with the shebang intact", async () => {
 	});
 });
 
-test("vmly run streams output before the command exits", async () => {
+test("nocket run streams output before the command exits", async () => {
 	const child = spawn(process.execPath, [SRC_CLI, "run", "printf first; sleep 1; printf second"], {
 		env: { ...process.env, NO_COLOR: "1" },
 		stdio: ["pipe", "pipe", "pipe"],
@@ -265,7 +416,7 @@ test("vmly run streams output before the command exits", async () => {
 	);
 });
 
-test("vmly run interleaves stdout and stderr as they happen", async () => {
+test("nocket run interleaves stdout and stderr as they happen", async () => {
 	const result = await runCli([
 		"run",
 		"printf out1; sleep 0.2; printf err1 >&2; sleep 0.2; printf out2",
@@ -275,7 +426,7 @@ test("vmly run interleaves stdout and stderr as they happen", async () => {
 	assert.equal(result.stderr, "err1");
 });
 
-test("vmly run --workdir follows symlinks to directories", async () => {
+test("nocket run --workdir follows symlinks to directories", async () => {
 	await withTempDir(async (dir) => {
 		const target = join(dir, "real-dir");
 		await writeFile(join(dir, "placeholder"), "");

@@ -15,7 +15,6 @@ import {
 	type KernelHandle,
 	type KernelSnapshot,
 	MAX_CPUS,
-	MemoryFs,
 	MountError,
 	type NetBackend,
 	type NetPolicy,
@@ -27,21 +26,28 @@ import {
 	type SnapshotOptions,
 	type Subprocess,
 } from "unkernel";
-import { blockedBackend, managedBackend } from "./backend.ts";
+import { managedBackend } from "./backend.ts";
 import { MachineError } from "./errors.ts";
 import { createFsApi, normalizeMounts } from "./fs.ts";
 import { policyFor } from "./policy.ts";
-import { getRecipe, type Recipe } from "./recipes.ts";
-import type { Runtime, RuntimeDownloadProgress, RuntimeEndpointTarget } from "./runtime.ts";
+import type {
+	Runtime,
+	RuntimeDownloadProgress,
+	RuntimeEndpointTarget,
+	RuntimeStorageLease,
+	StorageMetadata,
+} from "./runtime.ts";
 import {
-	recipeCacheKey,
+	type OfficialTemplateName,
 	type StorageOption,
 	storageNameFor,
+	type TemplateBase,
 	type TemplateRef,
+	templateBase,
 	templateLabel,
 	validateStorageName,
 	validateTemplateRef,
-} from "./template.ts";
+} from "./templates.ts";
 import type {
 	BootOptions,
 	Endpoint,
@@ -61,24 +67,18 @@ import type {
 	Terminal,
 } from "./types.ts";
 
-/** Memory and CPU count of ephemeral recipe snapshots. */
-const SNAPSHOT_MEMORY_MIB = 512;
-const SNAPSHOT_CPUS = 1;
 const MIN_MEMORY_MIB = 64;
 const MAX_MEMORY_MIB = 65536;
 /** How long `stop()` waits for a graceful poweroff before forcing a stop. */
 export const STOP_GRACE_MS = 2000;
 const POWEROFF_COMMAND =
 	"echo poweroff > /run/kw-shutdown 2>/dev/null; sudo -n poweroff >/dev/null 2>&1 || poweroff >/dev/null 2>&1";
-const MARKER_PATH = "/var/lib/vmly/templates";
-const PACKAGE_NAME = /^[a-z0-9][a-z0-9._+-]*$/;
-const MAX_STDERR_TAIL = 600;
 
 type Emit = (stage: ProgressStage, detail?: string) => void;
 
 interface NormalizedBoot {
-	template: TemplateRef;
-	label: string;
+	/** Requested template; undefined resumes from storage or defaults to @nocket/base. */
+	template: TemplateRef | undefined;
 	memoryMiB: number;
 	cpus: number;
 	storage: StorageOption;
@@ -92,10 +92,14 @@ interface RuntimeState {
 	distro: DistroSource | undefined;
 	disks: DiskSpec[];
 	storageName: string | undefined;
+	storageBase: TemplateBase | undefined;
+	storageTemplate: OfficialTemplateName | "custom" | undefined;
+	storageLease: RuntimeStorageLease | undefined;
 	netMode: "on" | "off" | "custom";
 	makeNet: () => NetBackend | undefined;
 	memoryMiB: number;
 	cpus: number;
+	label: string;
 }
 
 interface LiveContext {
@@ -107,26 +111,28 @@ interface LiveContext {
 	distro: DistroSource | undefined;
 	disks: DiskSpec[];
 	storageName: string | undefined;
+	storageBase: TemplateBase | undefined;
+	storageTemplate: OfficialTemplateName | "custom" | undefined;
+	storageLease: RuntimeStorageLease | undefined;
 	netMode: "on" | "off" | "custom";
 	makeNet: () => NetBackend | undefined;
 	memoryMiB: number;
 	cpus: number;
 	state: MachineState;
 	endpoints: Set<Endpoint>;
+	label: string;
 }
 
 interface ErrorContext {
 	action:
 		| "boot"
 		| "template"
-		| "template-restore"
 		| "restore"
 		| "exec"
 		| "spawn"
 		| "shell"
 		| "expose"
 		| "storage"
-		| "install"
 		| "snapshot";
 	file?: string;
 	timedOut?: boolean;
@@ -146,12 +152,14 @@ function isAborted(signal: AbortSignal | undefined): boolean {
 	return signal?.aborted === true;
 }
 
-function tail(text: string): string {
-	const trimmed = text.trim();
-	if (trimmed.length <= MAX_STDERR_TAIL) {
-		return trimmed;
-	}
-	return `…${trimmed.slice(trimmed.length - MAX_STDERR_TAIL)}`;
+function unsupportedStorage(runtime: Runtime): MachineError {
+	return new MachineError(
+		"E_UNSUPPORTED",
+		`persistent storage is not supported on ${runtime.name}`,
+		{
+			hint: 'Use storage: "ephemeral" (the default). Persistent storage on this platform arrives in a later milestone.',
+		},
+	);
 }
 
 function optionError(message: string, hint?: string): MachineError {
@@ -209,6 +217,12 @@ function toMachineError(error: unknown, context: ErrorContext): MachineError {
 	if (context.aborted === true) {
 		return abortError(context);
 	}
+	if (context.action === "storage") {
+		return new MachineError("E_STORAGE", `storage error: ${messageOf(error)}`, {
+			hint: "Check permissions of the cache directory (NOCKET_CACHE_DIR) and the storage files.",
+			cause: error,
+		});
+	}
 	if (error instanceof PtyError) {
 		return mapPtyError(error, context);
 	}
@@ -217,12 +231,6 @@ function toMachineError(error: unknown, context: ErrorContext): MachineError {
 		if (context.action === "restore") {
 			return new MachineError("E_SNAPSHOT", `cannot restore snapshot: ${message}`, {
 				hint: "Snapshots need the same engine, devices, CPU count, mounts and unchanged disks they were taken with.",
-				cause: error,
-			});
-		}
-		if (context.action === "template" || context.action === "template-restore") {
-			return new MachineError("E_TEMPLATE", `cannot prepare template: ${message}`, {
-				hint: "Delete the cached template snapshot (or unset VMLY_CACHE_DIR) and boot again.",
 				cause: error,
 			});
 		}
@@ -279,7 +287,7 @@ function toMachineError(error: unknown, context: ErrorContext): MachineError {
 }
 
 const ENGINE_HINT =
-	"vmly needs WebAssembly JSPI: Node.js >= 24.20, Chrome/Edge 137+, Firefox 153+, or Safari 27+ (iOS/iPadOS 27+).";
+	"nocket needs WebAssembly JSPI: Node.js >= 24.20, Chrome/Edge 137+, Firefox 153+, or Safari 27+ (iOS/iPadOS 27+).";
 
 function mapPtyError(error: PtyError, context: ErrorContext): MachineError {
 	switch (error.code) {
@@ -287,7 +295,7 @@ function mapPtyError(error: PtyError, context: ErrorContext): MachineError {
 			if (error.stage === "exec" && error.guestCode === "ENOENT") {
 				const name = context.file ?? "program";
 				return new MachineError("E_NOT_FOUND", `command not found: ${name}`, {
-					hint: "Check the name, or install it first (sudo apk add …).",
+					hint: "Check the name, or install it first (in @nocket/alpine: /etc/kw-apk-enable, then sudo apk add …).",
 					cause: error,
 				});
 			}
@@ -365,8 +373,7 @@ function normalizeBoot(options: BootOptions | undefined): NormalizedBoot {
 			`Allowed options: ${[...BOOT_KEYS].join(", ")}.`,
 		);
 	}
-	const template = raw.template === undefined ? "base" : validateTemplateRef(raw.template);
-	const label = templateLabel(template);
+	const template = raw.template === undefined ? undefined : validateTemplateRef(raw.template);
 
 	const memoryMiB = raw.memoryMiB === undefined ? 512 : raw.memoryMiB;
 	if (
@@ -432,7 +439,6 @@ function normalizeBoot(options: BootOptions | undefined): NormalizedBoot {
 
 	return {
 		template,
-		label,
 		memoryMiB,
 		cpus,
 		storage,
@@ -635,7 +641,7 @@ function createAbortScope(
 }
 
 // ---------------------------------------------------------------------------
-// Template installation helpers (shared by ephemeral builds and persistent init)
+// Exec helpers
 // ---------------------------------------------------------------------------
 
 interface TextExecOptions {
@@ -663,201 +669,6 @@ async function execText(
 	const result = await kernel.exec(file, args, options);
 	return result as unknown as TextExecResult;
 }
-
-async function installPackages(
-	kernel: KernelHandle,
-	recipe: Recipe,
-	options?: { signal?: AbortSignal },
-): Promise<void> {
-	const packages = recipe.packages;
-	if (packages.length === 0) {
-		return;
-	}
-	for (const name of packages) {
-		if (!PACKAGE_NAME.test(name)) {
-			throw new MachineError(
-				"E_TEMPLATE",
-				`invalid package name in template "${recipe.name}": ${JSON.stringify(name)}`,
-			);
-		}
-	}
-	const command = `/etc/kw-apk-enable && apk add --no-cache ${packages.join(" ")}`;
-	let install: TextExecResult;
-	try {
-		install = await execText(kernel, "sh", ["-lc", command], {
-			user: "root",
-			...(options?.signal !== undefined ? { signal: options.signal } : {}),
-		});
-	} catch (error) {
-		throw toMachineError(error, {
-			action: "install",
-			aborted: isAborted(options?.signal),
-		});
-	}
-	if (install.exitCode !== 0) {
-		const detail = tail(install.stderr) || tail(install.stdout) || "no output";
-		throw new MachineError(
-			"E_TEMPLATE",
-			`installing packages for template "${recipe.name}" failed (exit ${install.exitCode ?? "signal"}): ${detail}`,
-			{
-				hint: "First use of a recipe template needs network access in the guest (apk add). Check connectivity and retry.",
-			},
-		);
-	}
-	for (const step of recipe.verify) {
-		let result: TextExecResult;
-		try {
-			result = await execText(kernel, "sh", ["-lc", step.cmd], {
-				cwd: "/work",
-				...(options?.signal !== undefined ? { signal: options.signal } : {}),
-			});
-		} catch (error) {
-			throw toMachineError(error, {
-				action: "install",
-				aborted: isAborted(options?.signal),
-			});
-		}
-		if (result.exitCode !== 0 || !result.stdout.includes(step.expect)) {
-			throw new MachineError(
-				"E_TEMPLATE",
-				`template "${recipe.name}" verification failed: \`${step.cmd}\` ${
-					result.exitCode !== 0
-						? `exited with ${result.exitCode ?? "signal"}`
-						: `did not print ${JSON.stringify(step.expect)}`
-				}`,
-				{ hint: "The installed packages did not behave as expected on this engine." },
-			);
-		}
-	}
-}
-
-async function buildTemplateSnapshot(
-	runtime: Runtime,
-	recipe: Recipe,
-	distro: DistroSource,
-	buildNet: NetBackend,
-	emit: Emit,
-	signal: AbortSignal | undefined,
-): Promise<Uint8Array> {
-	const buildMounts: Record<string, Fs> = { "/work": new MemoryFs() };
-	let builder: KernelHandle | undefined;
-	try {
-		try {
-			builder = await runtime.createKernel({
-				distro,
-				memoryMiB: SNAPSHOT_MEMORY_MIB,
-				cpus: SNAPSHOT_CPUS,
-				net: buildNet,
-				mounts: buildMounts,
-				...(signal !== undefined ? { signal } : {}),
-			});
-		} catch (error) {
-			throw toMachineError(error, { action: "template", aborted: isAborted(signal) });
-		}
-		emit("install", recipe.packages.join(", "));
-		await installPackages(builder, recipe, signal === undefined ? undefined : { signal });
-		emit("snapshot", recipe.name);
-		let raw: KernelSnapshot;
-		try {
-			raw = await builder.snapshot({ stop: true });
-		} catch (error) {
-			throw new MachineError(
-				"E_TEMPLATE",
-				`cannot snapshot template "${recipe.name}": ${messageOf(error)}`,
-				{
-					cause: error,
-				},
-			);
-		}
-		try {
-			return encodeSnapshot(raw);
-		} catch (error) {
-			throw new MachineError(
-				"E_TEMPLATE",
-				`cannot encode template snapshot "${recipe.name}": ${messageOf(error)}`,
-				{
-					cause: error,
-				},
-			);
-		}
-	} catch (error) {
-		if (builder !== undefined) {
-			await builder.stop().catch(() => undefined);
-		}
-		throw error;
-	}
-}
-
-async function readMarker(kernel: KernelHandle): Promise<Set<string>> {
-	let result: TextExecResult;
-	try {
-		result = await execText(kernel, "cat", [MARKER_PATH], { user: "root" });
-	} catch (error) {
-		throw toMachineError(error, { action: "install" });
-	}
-	if (result.exitCode !== 0) {
-		return new Set();
-	}
-	try {
-		const parsed: unknown = JSON.parse(result.stdout);
-		if (isRecord(parsed) && Array.isArray(parsed.templates)) {
-			return new Set(parsed.templates.filter((name): name is string => typeof name === "string"));
-		}
-	} catch {
-		// A corrupt marker is treated as empty; the recipe is verified again and rewritten.
-	}
-	return new Set();
-}
-
-async function writeMarker(
-	kernel: KernelHandle,
-	templates: string[],
-	storageName: string,
-): Promise<void> {
-	const json = JSON.stringify({ templates }).replace(/'/g, "'\\''");
-	const script = `mkdir -p /var/lib/vmly && printf '%s' '${json}' > ${MARKER_PATH}`;
-	let result: TextExecResult;
-	try {
-		result = await execText(kernel, "sh", ["-c", script], { user: "root" });
-	} catch (error) {
-		throw toMachineError(error, { action: "install" });
-	}
-	if (result.exitCode !== 0) {
-		throw new MachineError(
-			"E_TEMPLATE",
-			`cannot record template state in storage "${storageName}": ${tail(result.stderr) || "no output"}`,
-		);
-	}
-}
-
-async function ensurePersistentRecipe(
-	kernel: KernelHandle,
-	recipe: Recipe,
-	boot: NormalizedBoot,
-	storageName: string,
-	emit: Emit,
-	signal: AbortSignal | undefined,
-): Promise<void> {
-	const installed = await readMarker(kernel);
-	if (installed.has(recipe.name)) {
-		return;
-	}
-	if (boot.net === "off") {
-		throw new MachineError(
-			"E_TEMPLATE",
-			`template "${recipe.name}" is not installed in storage "${storageName}" and network is off`,
-			{ hint: 'Boot once with network enabled (net: "auto") to install it.' },
-		);
-	}
-	emit("install", recipe.packages.join(", "));
-	await installPackages(kernel, recipe, signal === undefined ? undefined : { signal });
-	installed.add(recipe.name);
-	await writeMarker(kernel, [...installed].sort(), storageName);
-}
-
-// ---------------------------------------------------------------------------
-// Kernel preparation
-// ---------------------------------------------------------------------------
 
 function kernelFacts(
 	kernel: KernelHandle,
@@ -920,267 +731,138 @@ async function prepareRuntimeState(
 	emit: Emit,
 	signal: AbortSignal | undefined,
 ): Promise<RuntimeState> {
-	const template = boot.template;
-	const recipe = typeof template === "string" ? getRecipe(template) : undefined;
-	const needsAlpine = template === "alpine" || (recipe !== undefined && recipe.base === "alpine");
-	const hasPackages = recipe !== undefined && recipe.packages.length > 0;
-	const storageName = storageNameFor(boot.storage, boot.label);
-	const ephemeralRecipe = hasPackages && storageName === undefined;
-	const persistentRecipe = hasPackages && storageName !== undefined;
-
-	if (ephemeralRecipe && !runtime.supports.snapshotTemplates) {
-		throw new MachineError(
-			"E_TEMPLATE",
-			`template "${boot.label}" is not available on ${runtime.name}`,
-			{
-				hint: 'Use template: { url: "https://…/alpine.erofs" } for a distro image, or "base"; recipe templates need a local template cache.',
-			},
-		);
-	}
-	if (storageName !== undefined && !runtime.supports.storage) {
-		throw new MachineError(
-			"E_UNSUPPORTED",
-			`persistent storage is not supported on ${runtime.name}`,
-			{
-				hint: 'Use storage: "ephemeral" (the default). Persistent storage on this platform arrives in a later milestone.',
-			},
-		);
-	}
-	if (ephemeralRecipe) {
-		if (boot.memoryMiB !== SNAPSHOT_MEMORY_MIB) {
-			throw new MachineError(
-				"E_OPTION",
-				`template "${boot.label}" snapshots use ${SNAPSHOT_MEMORY_MIB} MiB of memory (got memoryMiB: ${boot.memoryMiB})`,
-				{
-					hint: `Omit memoryMiB, or boot template "alpine" with storage for a machine with custom memory.`,
-				},
-			);
+	let template: TemplateRef;
+	if (boot.template !== undefined) {
+		template = boot.template;
+	} else if (boot.storage === "ephemeral" || boot.storage === "persist") {
+		template = "@nocket/base";
+	} else {
+		// Named storage without an explicit template: resume the storage's template.
+		const name = boot.storage.name;
+		if (!runtime.supports.storage || runtime.storage === undefined) {
+			throw unsupportedStorage(runtime);
 		}
-		if (boot.cpus !== SNAPSHOT_CPUS) {
+		let existing: StorageMetadata | undefined;
+		try {
+			existing = await runtime.storage.inspect(name);
+		} catch (error) {
+			throw toMachineError(error, { action: "storage" });
+		}
+		if (existing === undefined) {
+			template = "@nocket/base";
+		} else if (existing.template === "custom") {
 			throw new MachineError(
-				"E_OPTION",
-				`template "${boot.label}" snapshots use ${SNAPSHOT_CPUS} CPU (got cpus: ${boot.cpus})`,
+				"E_STORAGE",
+				`storage "${name}" was created from a custom distro image`,
 				{
-					hint: `Omit cpus, or boot template "alpine" with storage for a machine with custom CPUs.`,
+					hint: "Pass the same template (its { url } or { path }) again to use this storage.",
 				},
 			);
+		} else {
+			template = existing.template;
 		}
 	}
 
-	emit("template", boot.label);
+	const base = templateBase(template);
+	const label = templateLabel(template);
+	const storageName = storageNameFor(boot.storage, template);
+	if (storageName !== undefined && (!runtime.supports.storage || runtime.storage === undefined)) {
+		throw unsupportedStorage(runtime);
+	}
 
 	if (isAborted(signal)) {
 		throw new MachineError("E_ABORTED", "operation aborted");
 	}
+	emit("template", label);
 
-	let alpineDistro: DistroSource | undefined;
-	if (needsAlpine) {
-		try {
-			alpineDistro = await runtime.resolveDistro(
-				"alpine",
-				(progress) => {
-					const detail = formatDownload(progress);
-					if (detail !== undefined) {
-						emit("download", detail);
-					}
-				},
-				signal,
-			);
-		} catch (error) {
-			throw toMachineError(error, { action: "template", aborted: isAborted(signal) });
-		}
-		if (isAborted(signal)) {
-			throw new MachineError("E_ABORTED", "operation aborted");
-		}
-		if (alpineDistro === undefined) {
-			throw new MachineError(
-				"E_TEMPLATE",
-				'the "alpine" distro image is not available on this platform',
-				{
-					hint: 'In the browser pass template: { url: "https://…/alpine.erofs" }, or use template: "base".',
-				},
-			);
-		}
-	}
+	const templateName: OfficialTemplateName | "custom" =
+		base === "custom" ? "custom" : (template as OfficialTemplateName);
 
-	let distro: DistroSource | undefined;
-	if (typeof template === "object") {
-		distro =
-			"url" in template
-				? {
-						kind: "http",
-						url: template.url,
-						...(template.sha256 !== undefined ? { sha256: template.sha256 } : {}),
-					}
-				: template.path;
-	} else {
-		distro = alpineDistro;
-	}
-
-	// A user-supplied NetBackend is wrapped per kernel in a managed facade: the
-	// engine closes the facade when a kernel exits without closing the user's
-	// backend, so restore() and reset() can reuse it. Default backends are
-	// created fresh for every kernel instead.
-	const userBackend = (): NetBackend => managedBackend(boot.net as NetBackend);
-	const makeNet: () => NetBackend | undefined = ephemeralRecipe
-		? () => {
-				let inner: NetBackend;
-				if (boot.net === "auto") {
-					inner = runtime.defaultNet?.() ?? blockedBackend();
-				} else if (boot.net === "off") {
-					inner = blockedBackend();
-				} else {
-					inner = userBackend();
-				}
-				return boot.policy === undefined ? inner : policyBackend(inner, boot.policy);
-			}
-		: () => {
-				let backend: NetBackend | undefined;
-				if (boot.net === "auto") {
-					backend = runtime.defaultNet?.();
-				} else if (boot.net !== "off") {
-					backend = userBackend();
-				}
-				if (backend !== undefined && boot.policy !== undefined) {
-					backend = policyBackend(backend, boot.policy);
-				}
-				return backend;
-			};
-
-	const netMode: "on" | "off" | "custom" =
-		typeof boot.net === "object"
-			? "custom"
-			: boot.net === "off"
-				? "off"
-				: typeof runtime.defaultNet === "function"
-					? "on"
-					: "off";
-
+	// Open (and lock) the storage before any download so that a template/base
+	// mismatch or a busy storage fails fast without touching the network.
+	let storageLease: RuntimeStorageLease | undefined;
 	let disks: DiskSpec[] = [];
 	if (storageName !== undefined) {
 		const storage = runtime.storage;
 		if (storage === undefined) {
-			throw new MachineError(
-				"E_UNSUPPORTED",
-				`persistent storage is not supported on ${runtime.name}`,
-			);
+			throw unsupportedStorage(runtime);
 		}
 		try {
-			disks = (await storage.prepare(storageName)).disks;
+			storageLease = await storage.open(storageName, { base, template: templateName });
 		} catch (error) {
 			throw toMachineError(error, { action: "storage" });
 		}
+		disks = storageLease.disks;
 	}
 
-	let kernel: KernelHandle;
-
-	if (ephemeralRecipe && recipe !== undefined) {
-		const cacheKey = recipeCacheKey(recipe, runtime.engineVersion);
-		let bytes: Uint8Array | undefined;
-		try {
-			bytes = await runtime.templateSnapshot.get(cacheKey);
-		} catch (error) {
-			throw new MachineError("E_TEMPLATE", `cannot read the template cache: ${messageOf(error)}`, {
-				hint: "Check permissions of the cache directory (VMLY_CACHE_DIR).",
-				cause: error,
-			});
-		}
-		if (bytes === undefined) {
-			if (boot.net === "off") {
-				throw new MachineError(
-					"E_TEMPLATE",
-					`template "${boot.label}" is not cached and network is off`,
-					{
-						hint: `Boot once with network (net: "auto"), or prebuild it: vmly template build ${boot.label}`,
-					},
-				);
-			}
-			let buildInner: NetBackend | undefined;
-			if (boot.net === "auto") {
-				buildInner = runtime.defaultNet?.();
-			} else {
-				buildInner = userBackend();
-			}
-			if (buildInner === undefined) {
-				throw new MachineError(
-					"E_TEMPLATE",
-					`cannot build template "${boot.label}": this runtime has no default network backend`,
-					{
-						hint: "Pass net: <NetBackend> with a working backend.",
-					},
-				);
-			}
-			const buildNet =
-				boot.policy === undefined ? buildInner : policyBackend(buildInner, boot.policy);
-			if (alpineDistro === undefined) {
-				throw new MachineError(
-					"E_TEMPLATE",
-					`template "${boot.label}" needs the alpine distro image`,
-				);
-			}
-			bytes = await buildTemplateSnapshot(runtime, recipe, alpineDistro, buildNet, emit, signal);
+	try {
+		let distro: DistroSource | undefined;
+		if (template === "@nocket/alpine") {
 			try {
-				await runtime.templateSnapshot.put(cacheKey, bytes);
+				distro = await runtime.resolveDistro(
+					"alpine",
+					(progress) => {
+						const detail = formatDownload(progress);
+						if (detail !== undefined) {
+							emit("download", detail);
+						}
+					},
+					signal,
+				);
 			} catch (error) {
-				throw new MachineError("E_IO", `cannot write the template cache: ${messageOf(error)}`, {
-					hint: "Check permissions of the cache directory (VMLY_CACHE_DIR).",
-					cause: error,
-				});
+				throw toMachineError(error, { action: "template", aborted: isAborted(signal) });
 			}
-		}
-		let raw: KernelSnapshot;
-		try {
-			raw = decodeSnapshot(bytes);
-		} catch (error) {
-			throw new MachineError(
-				"E_TEMPLATE",
-				`cached snapshot for template "${boot.label}" is invalid: ${messageOf(error)}`,
-				{
-					hint: "Delete the cached template snapshot (under the cache directory) and boot again.",
-					cause: error,
-				},
-			);
-		}
-		emit("boot", boot.label);
-		const restoreOptions = buildCreateKernelOptions(
-			{ distro, disks: [], makeNet },
-			{ kernelMounts, ...(signal !== undefined ? { signal } : {}) },
-		);
-		try {
-			kernel = await runtime.createKernel({ ...restoreOptions, restore: raw });
-		} catch (error) {
-			throw toMachineError(error, {
-				action: "template-restore",
-				aborted: isAborted(signal),
-			});
-		}
-	} else if (persistentRecipe && recipe !== undefined && storageName !== undefined) {
-		emit("boot", boot.label);
-		const options = buildCreateKernelOptions(
-			{ distro, disks, makeNet },
-			{
-				memoryMiB: boot.memoryMiB,
-				cpus: boot.cpus,
-				kernelMounts,
-				...(signal !== undefined ? { signal } : {}),
-			},
-		);
-		try {
-			kernel = await runtime.createKernel(options);
-		} catch (error) {
-			throw toMachineError(error, { action: "boot", aborted: isAborted(signal) });
-		}
-		try {
-			await ensurePersistentRecipe(kernel, recipe, boot, storageName, emit, signal);
-		} catch (error) {
-			await kernel.stop().catch(() => undefined);
-			if (error instanceof MachineError) {
-				throw error;
+			if (isAborted(signal)) {
+				throw new MachineError("E_ABORTED", "operation aborted");
 			}
-			throw toMachineError(error, { action: "install", aborted: isAborted(signal) });
+			if (distro === undefined) {
+				throw new MachineError(
+					"E_TEMPLATE",
+					'the "alpine" distro image is not available on this platform',
+					{
+						hint: 'In the browser pass template: { url: "https://…/alpine.erofs" }, or use template: "@nocket/base".',
+					},
+				);
+			}
+		} else if (typeof template === "object") {
+			distro =
+				"url" in template
+					? {
+							kind: "http",
+							url: template.url,
+							...(template.sha256 !== undefined ? { sha256: template.sha256 } : {}),
+						}
+					: template.path;
 		}
-	} else {
-		emit("boot", boot.label);
+
+		// A user-supplied NetBackend is wrapped per kernel in a managed facade: the
+		// engine closes the facade when a kernel exits without closing the user's
+		// backend, so restore() and reset() can reuse it. Default backends are
+		// created fresh for every kernel instead.
+		const makeNet = (): NetBackend | undefined => {
+			let backend: NetBackend | undefined;
+			if (boot.net === "auto") {
+				backend = runtime.defaultNet?.();
+			} else if (boot.net !== "off") {
+				backend = managedBackend(boot.net);
+			}
+			if (backend !== undefined && boot.policy !== undefined) {
+				backend = policyBackend(backend, boot.policy);
+			}
+			return backend;
+		};
+
+		const netMode: "on" | "off" | "custom" =
+			typeof boot.net === "object"
+				? "custom"
+				: boot.net === "off"
+					? "off"
+					: typeof runtime.defaultNet === "function"
+						? "on"
+						: "off";
+
+		emit("boot", label);
+		let kernel: KernelHandle;
 		try {
 			kernel = await runtime.createKernel(
 				buildCreateKernelOptions(
@@ -1196,19 +878,26 @@ async function prepareRuntimeState(
 		} catch (error) {
 			throw toMachineError(error, { action: "boot", aborted: isAborted(signal) });
 		}
-	}
 
-	const facts = kernelFacts(kernel, boot.cpus);
-	return {
-		kernel,
-		distro,
-		disks,
-		storageName,
-		netMode,
-		makeNet,
-		memoryMiB: facts.memoryMiB,
-		cpus: facts.cpus,
-	};
+		const facts = kernelFacts(kernel, boot.cpus);
+		return {
+			kernel,
+			distro,
+			disks,
+			storageName,
+			storageBase: storageName !== undefined ? base : undefined,
+			storageTemplate: storageName !== undefined ? templateName : undefined,
+			storageLease,
+			netMode,
+			makeNet,
+			memoryMiB: facts.memoryMiB,
+			cpus: facts.cpus,
+			label,
+		};
+	} catch (error) {
+		await storageLease?.release().catch(() => undefined);
+		throw error;
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1240,6 +929,8 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 	return class BoundMachine implements Machine {
 		#ctx: LiveContext;
 		#queue: Promise<void> = Promise.resolve();
+		/** Settled when the most recently held storage lease finished releasing. */
+		#leaseReleased: Promise<void> = Promise.resolve();
 
 		private constructor(ctx: LiveContext) {
 			this.#ctx = ctx;
@@ -1266,7 +957,7 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 			if (!support.ok) {
 				throw new MachineError(
 					"E_UNSUPPORTED",
-					`this engine cannot run vmly${support.problems.length > 0 ? `: ${support.problems.join("; ")}` : ""}`,
+					`this engine cannot run nocket${support.problems.length > 0 ? `: ${support.problems.join("; ")}` : ""}`,
 					{ hint: ENGINE_HINT },
 				);
 			}
@@ -1283,12 +974,16 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 				distro: state.distro,
 				disks: state.disks,
 				storageName: state.storageName,
+				storageBase: state.storageBase,
+				storageTemplate: state.storageTemplate,
+				storageLease: state.storageLease,
 				netMode: state.netMode,
 				makeNet: state.makeNet,
 				memoryMiB: state.memoryMiB,
 				cpus: state.cpus,
 				state: "running",
 				endpoints: new Set(),
+				label: state.label,
 			};
 			const machine = new BoundMachine(ctx);
 			emit("ready");
@@ -1308,10 +1003,10 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 				// Keep the default when the handle is unavailable.
 			}
 			return {
-				name: "vmly",
+				name: "nocket",
 				version: runtime.version,
 				engine: runtime.engineVersion,
-				template: ctx.boot.label,
+				template: ctx.label,
 				memoryMiB: ctx.memoryMiB,
 				cpus: ctx.cpus,
 				storage: ctx.storageName ?? "ephemeral",
@@ -1345,6 +1040,7 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 				if (this.#ctx.kernel === kernel && this.#ctx.state === "running") {
 					this.#ctx.state = "stopped";
 					void this.#closeEndpoints();
+					void this.#releaseStorageLease();
 				}
 			};
 			kernel.exited.then(settle, settle);
@@ -1374,10 +1070,21 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 			);
 		}
 
+		#releaseStorageLease(): Promise<void> {
+			const lease = this.#ctx.storageLease;
+			if (lease === undefined) {
+				return this.#leaseReleased;
+			}
+			this.#ctx.storageLease = undefined;
+			this.#leaseReleased = lease.release().catch(() => undefined);
+			return this.#leaseReleased;
+		}
+
 		async #halt(): Promise<void> {
 			const ctx = this.#ctx;
 			if (ctx.state !== "running") {
 				await this.#closeEndpoints();
+				await this.#releaseStorageLease();
 				return;
 			}
 			const kernel = ctx.kernel;
@@ -1385,6 +1092,7 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 			await this.#closeEndpoints();
 			await kernel.stop().catch(() => undefined);
 			await kernel.exited.catch(() => undefined);
+			await this.#releaseStorageLease();
 		}
 
 		#adoptKernel(kernel: KernelHandle): void {
@@ -1598,6 +1306,7 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 			if (this.#ctx.kernel === kernel) {
 				this.#ctx.state = "stopped";
 				await this.#closeEndpoints();
+				await this.#releaseStorageLease();
 			}
 			return {
 				bytes,
@@ -1635,26 +1344,50 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 			}
 			await this.#halt();
 			const ctx = this.#ctx;
-			const options: CreateKernelOptions = {
-				restore: raw,
-				mounts: ctx.kernelMounts,
-			};
-			const net = ctx.makeNet();
-			if (net !== undefined) {
-				options.net = net;
-			}
-			if (ctx.distro !== undefined) {
-				options.distro = ctx.distro;
-			}
-			if (ctx.disks.length > 0) {
-				options.disks = ctx.disks;
+			let lease: RuntimeStorageLease | undefined;
+			let disks = ctx.disks;
+			if (
+				ctx.storageName !== undefined &&
+				ctx.storageBase !== undefined &&
+				ctx.storageTemplate !== undefined
+			) {
+				const storage = ctx.runtime.storage;
+				if (storage === undefined) {
+					throw unsupportedStorage(ctx.runtime);
+				}
+				try {
+					lease = await storage.open(ctx.storageName, {
+						base: ctx.storageBase,
+						template: ctx.storageTemplate,
+					});
+				} catch (error) {
+					throw toMachineError(error, { action: "storage" });
+				}
+				disks = lease.disks;
 			}
 			let kernel: KernelHandle;
 			try {
+				const options: CreateKernelOptions = {
+					restore: raw,
+					mounts: ctx.kernelMounts,
+				};
+				const net = ctx.makeNet();
+				if (net !== undefined) {
+					options.net = net;
+				}
+				if (ctx.distro !== undefined) {
+					options.distro = ctx.distro;
+				}
+				if (disks.length > 0) {
+					options.disks = disks;
+				}
 				kernel = await ctx.runtime.createKernel(options);
 			} catch (error) {
+				await lease?.release().catch(() => undefined);
 				throw toMachineError(error, { action: "restore" });
 			}
+			ctx.disks = disks;
+			ctx.storageLease = lease;
 			this.#adoptKernel(kernel);
 		}
 
@@ -1671,6 +1404,10 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 			ctx.distro = state.distro;
 			ctx.disks = state.disks;
 			ctx.storageName = state.storageName;
+			ctx.storageBase = state.storageBase;
+			ctx.storageTemplate = state.storageTemplate;
+			ctx.storageLease = state.storageLease;
+			ctx.label = state.label;
 			ctx.netMode = state.netMode;
 			ctx.makeNet = state.makeNet;
 			ctx.memoryMiB = state.memoryMiB;
@@ -1770,11 +1507,14 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 				await kernel.stop().catch(() => undefined);
 				await exited;
 			}
+			await this.#releaseStorageLease();
 		}
 
 		async stop(): Promise<void> {
 			return this.#exclusive(async () => {
 				if (this.#ctx.state !== "running") {
+					// A natural exit releases the lease asynchronously; stop() waits for it.
+					await this.#releaseStorageLease();
 					return;
 				}
 				await this.#doStop();
@@ -1784,6 +1524,6 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 }
 
 /** Create a `Machine` class bound to a platform `Runtime`. */
-export function createVmly(runtime: Runtime): { Machine: MachineConstructor } {
+export function createNocket(runtime: Runtime): { Machine: MachineConstructor } {
 	return { Machine: createMachineClass(runtime) };
 }

@@ -1,4 +1,4 @@
-// Browser integration test for @vmly/web: static bundle checks plus a real
+// Browser integration test for @nocket/web: static bundle checks plus a real
 // Chrome run of the built machine. Usage: node test/browser.test.mjs
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -75,7 +75,7 @@ const server = createServer((request, response) => {
 	if (url.pathname === "/") {
 		response.writeHead(200, { "content-type": MIME[".html"] });
 		response.end(
-			'<!doctype html><html><head><meta charset="utf-8"><title>vmly test</title></head><body></body></html>',
+			'<!doctype html><html><head><meta charset="utf-8"><title>nocket test</title></head><body></body></html>',
 		);
 		return;
 	}
@@ -100,8 +100,8 @@ const server = createServer((request, response) => {
 
 async function launchBrowser() {
 	const attempts = [];
-	if (process.env.VMLY_BROWSER_CHANNEL) {
-		attempts.push({ channel: process.env.VMLY_BROWSER_CHANNEL });
+	if (process.env.NOCKET_BROWSER_CHANNEL) {
+		attempts.push({ channel: process.env.NOCKET_BROWSER_CHANNEL });
 	}
 	if (process.env.CHROME_PATH) {
 		attempts.push({ executablePath: process.env.CHROME_PATH });
@@ -147,12 +147,16 @@ try {
 		const out = {};
 		const mod = await import("/index.mjs");
 		out.exports = Object.keys(mod).sort();
-		const { Machine, MachineError, isMachineError, MemoryFs, wispBackend } = mod;
+		const { Machine, MachineError, isMachineError, MemoryFs, wispBackend, OFFICIAL_TEMPLATES } =
+			mod;
 		out.types = {
 			machineErrorClass: typeof MachineError === "function",
 			isMachineError: typeof isMachineError === "function",
 			memoryFs: typeof MemoryFs === "function",
 			wisp: typeof wispBackend === "function",
+			officialTemplates: Array.isArray(OFFICIAL_TEMPLATES)
+				? OFFICIAL_TEMPLATES.map((t) => t.name)
+				: null,
 		};
 		const errorOf = async (promise) => {
 			try {
@@ -216,11 +220,14 @@ try {
 		await vm.stop();
 		out.stopped = vm.state;
 
-		out.recipe = await errorOf(Machine.boot({ template: "python-node" }));
-		out.alpine = await errorOf(Machine.boot({ template: "alpine" }));
+		out.pythonNode = await errorOf(Machine.boot({ template: "python-node" }));
+		out.alpine = await errorOf(Machine.boot({ template: "@nocket/alpine" }));
 		out.persist = await errorOf(Machine.boot({ storage: "persist" }));
 		out.badOption = await errorOf(Machine.boot({ memoryMiB: 1 }));
 		out.unknownTemplate = await errorOf(Machine.boot({ template: "nope" }));
+		const aliasVm = await Machine.boot({ template: "@nocket/base" });
+		out.aliasTemplate = aliasVm.info.template;
+		await aliasVm.stop();
 		return out;
 	});
 
@@ -231,12 +238,13 @@ try {
 		isMachineError: true,
 		memoryFs: true,
 		wisp: true,
+		officialTemplates: ["@nocket/base", "@nocket/alpine"],
 	});
 	assert.deepEqual(results.info, {
-		name: "vmly",
-		version: "0.1.0",
+		name: "nocket",
+		version: "0.2.0",
 		engine: "0.3.0-261211-8c60aa6",
-		template: "base",
+		template: "@nocket/base",
 		memoryMiB: 512,
 		cpus: 1,
 		storage: "ephemeral",
@@ -278,16 +286,22 @@ try {
 	assert.equal(results.endpointClosed.code, "E_OPTION");
 	assert.equal(results.stopped, "stopped");
 
-	assert.equal(results.recipe.machine, true);
-	assert.equal(results.recipe.code, "E_TEMPLATE");
-	assert.match(results.recipe.message, /not available on web/);
-	assert.match(results.recipe.hint ?? "", /\{ url/);
+	assert.equal(results.pythonNode.machine, true);
+	assert.equal(results.pythonNode.code, "E_TEMPLATE");
+	assert.match(results.pythonNode.message, /not built in/);
+	assert.match(
+		results.pythonNode.hint ?? "",
+		/\/etc\/kw-apk-enable.*sudo apk add python3 nodejs npm/,
+	);
 	assert.equal(results.alpine.code, "E_TEMPLATE");
 	assert.match(results.alpine.hint ?? "", /\{ url/);
+	assert.match(results.alpine.hint ?? "", /@nocket\/base/);
 	assert.equal(results.persist.code, "E_UNSUPPORTED");
 	assert.match(results.persist.hint ?? "", /ephemeral/);
 	assert.equal(results.badOption.code, "E_OPTION");
 	assert.equal(results.unknownTemplate.code, "E_TEMPLATE");
+	assert.match(results.unknownTemplate.hint ?? "", /@nocket\/base, @nocket\/alpine/);
+	assert.equal(results.aliasTemplate, "@nocket/base");
 
 	assert.deepEqual(pageErrors, [], `browser reported errors: ${pageErrors.join(" | ")}`);
 	console.log(

@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
 import { Machine, MachineError, MemoryFs } from "../src/index.ts";
+
+// Isolate nocket's cache (persistent storage, distro images) from the user's home.
+const cacheDir = await mkdtemp(join(tmpdir(), "nocket-vm-test-"));
+process.env.NOCKET_CACHE_DIR = cacheDir;
+after(async () => {
+	await rm(cacheDir, { recursive: true, force: true });
+});
 
 async function rejectsWith(
 	promise: Promise<unknown>,
@@ -85,10 +95,10 @@ test("base machine: boot, exec forms, stdin, non-zero exits and error mapping", 
 		assert.deepEqual(
 			{ ...vm.info },
 			{
-				name: "vmly",
-				version: "0.1.0",
+				name: "nocket",
+				version: "0.2.0",
 				engine: "0.3.0-261211-8c60aa6",
-				template: "base",
+				template: "@nocket/base",
 				memoryMiB: 512,
 				cpus: 1,
 				storage: "ephemeral",
@@ -317,11 +327,71 @@ test("base machine: stop() is quick, graceful and idempotent", { timeout: 30_000
 });
 
 test("template validation errors happen before any boot", { timeout: 15_000 }, async () => {
-	await rejectsWith(Machine.boot({ template: "nope" as never }), "E_TEMPLATE", /unknown template/);
 	await rejectsWith(
-		Machine.boot({ template: "python-node", memoryMiB: 1024 }),
-		"E_OPTION",
-		/512 MiB/,
+		Machine.boot({ template: "nope" as never }),
+		"E_TEMPLATE",
+		/@nocket\/base, @nocket\/alpine/,
 	);
+	const legacy = await rejectsWith(
+		Machine.boot({ template: "python-node" as never }),
+		"E_TEMPLATE",
+		/\/etc\/kw-apk-enable.*sudo apk add python3 nodejs npm/,
+	);
+	assert.match(legacy.message, /not built in/);
 	await rejectsWith(Machine.boot({ memoryMiB: 1 }), "E_OPTION", /memoryMiB/);
+});
+
+test("base machine: named storage persists files and resumes without a template", {
+	timeout: 30_000,
+}, async () => {
+	const first = await Machine.boot({
+		template: "@nocket/base",
+		storage: { name: "vmtest" },
+	});
+	try {
+		assert.equal(first.info.storage, "vmtest");
+		assert.equal(first.info.template, "@nocket/base");
+		assert.equal((await first.exec("echo keep > /data/note.txt")).exitCode, 0);
+	} finally {
+		await first.stop();
+	}
+
+	const resumed = await Machine.boot({ storage: { name: "vmtest" } });
+	try {
+		assert.equal(resumed.info.template, "@nocket/base");
+		assert.equal(resumed.info.storage, "vmtest");
+		assert.equal((await resumed.exec("cat /data/note.txt")).stdout, "keep\n");
+	} finally {
+		await resumed.stop();
+	}
+
+	// A different base cannot reuse the storage (rejected before any download).
+	const mismatch = await rejectsWith(
+		Machine.boot({ template: "@nocket/alpine", storage: { name: "vmtest" } }),
+		"E_STORAGE",
+		/belongs to @nocket\/base, not @nocket\/alpine/,
+	);
+	assert.match(mismatch.hint ?? "", /Boot with @nocket\/base, or use another storage name/);
+});
+
+test("base machine: an in-use storage rejects a second machine in the same process", {
+	timeout: 30_000,
+}, async () => {
+	const first = await Machine.boot({ storage: { name: "locked" } });
+	try {
+		const error = await rejectsWith(
+			Machine.boot({ storage: { name: "locked" } }),
+			"E_STORAGE",
+			/in use by process \d+/,
+		);
+		assert.match(error.hint ?? "", /another storage name/);
+	} finally {
+		await first.stop();
+	}
+	const again = await Machine.boot({ storage: { name: "locked" } });
+	try {
+		assert.equal(again.info.storage, "locked");
+	} finally {
+		await again.stop();
+	}
 });

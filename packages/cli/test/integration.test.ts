@@ -1,7 +1,8 @@
 /**
- * Network + real-template integration tests. They download the Alpine image
- * and install packages with apk, so they run via `bun run test:integration`
- * (which sets VMLY_TEST_NETWORK=1) and are skipped otherwise.
+ * Network integration tests: they download the Alpine distro image from the
+ * engine release and install packages with apk. Run them with
+ * `bun run test:integration` (sets NOCKET_TEST_NETWORK=1); they are skipped
+ * otherwise.
  */
 
 import assert from "node:assert/strict";
@@ -15,10 +16,10 @@ import { fileURLToPath } from "node:url";
 import { Machine, MachineError, type ProgressEvent } from "../src/index.ts";
 
 const SRC_CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
-const network = process.env.VMLY_TEST_NETWORK === "1";
+const network = process.env.NOCKET_TEST_NETWORK === "1";
 
-const cacheDir = await mkdtemp(join(tmpdir(), "vmly-integration-"));
-process.env.VMLY_CACHE_DIR = cacheDir;
+const cacheDir = await mkdtemp(join(tmpdir(), "nocket-integration-"));
+process.env.NOCKET_CACHE_DIR = cacheDir;
 
 after(async () => {
 	await rm(cacheDir, { recursive: true, force: true });
@@ -29,7 +30,7 @@ function opts(timeout: number) {
 		timeout,
 		skip: network
 			? false
-			: "network tests: run with `bun run test:integration` (sets VMLY_TEST_NETWORK=1)",
+			: "network tests: run with `bun run test:integration` (sets NOCKET_TEST_NETWORK=1)",
 	};
 }
 
@@ -50,167 +51,216 @@ async function rejectsWith(promise: Promise<unknown>, code: string, pattern?: Re
 	return caught;
 }
 
-test("python-node template (ephemeral): builds, caches and restores", opts(300_000), async () => {
-	const events: ProgressEvent[] = [];
-	const started = performance.now();
-	const vm = await Machine.boot({
-		template: "python-node",
-		onProgress: (event) => events.push(event),
+function runCliProcess(
+	args: string[],
+	env: Record<string, string>,
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+	return new Promise((resolve, reject) => {
+		const child = spawn(process.execPath, [SRC_CLI, ...args], {
+			env: { ...process.env, NO_COLOR: "1", ...env },
+			stdio: ["pipe", "pipe", "pipe"],
+		});
+		let stdout = "";
+		let stderr = "";
+		child.stdout.setEncoding("utf8");
+		child.stderr.setEncoding("utf8");
+		child.stdout.on("data", (chunk: string) => {
+			stdout += chunk;
+		});
+		child.stderr.on("data", (chunk: string) => {
+			stderr += chunk;
+		});
+		child.on("error", reject);
+		child.on("close", (code) => resolve({ code, stdout, stderr }));
+		child.stdin.end();
 	});
-	const firstMs = performance.now() - started;
-	try {
-		assert.equal(vm.info.template, "python-node");
-		assert.equal(vm.info.memoryMiB, 512);
-		assert.equal(vm.info.cpus, 1);
-		assert.equal(vm.info.storage, "ephemeral");
-		const stages = events.map((event) => event.stage);
-		assert.ok(stages.includes("download"), `expected download events, got ${stages.join(",")}`);
-		assert.ok(stages.includes("install"), `expected install, got ${stages.join(",")}`);
-		assert.ok(stages.includes("snapshot"), `expected snapshot, got ${stages.join(",")}`);
-		assert.equal(stages.at(-1), "ready");
-		assert.deepEqual(
-			events.filter((event) => event.stage === "install").map((event) => event.detail),
-			["python3, nodejs, npm"],
-		);
-
-		const py = await vm.exec("python3 -c 'print(6*7)'");
-		assert.equal(py.exitCode, 0);
-		assert.equal(py.stdout, "42\n");
-		const node = await vm.exec("node -e 'console.log(6*7)'");
-		assert.equal(node.exitCode, 0);
-		assert.equal(node.stdout, "42\n");
-		const npm = await vm.exec("npm", ["--version"], { timeout: 30_000 });
-		assert.equal(npm.exitCode, 0);
-		assert.match(npm.stdout, /^\d+\.\d+\.\d+/m);
-	} finally {
-		await vm.stop();
-	}
-
-	const templateDir = join(cacheDir, "templates");
-	const versions = await readdir(templateDir);
-	assert.equal(versions.length, 1);
-	const cachedFiles = await readdir(join(templateDir, versions[0] as string));
-	assert.ok(
-		cachedFiles.some((name) => name.startsWith("python-node-") && name.endsWith(".snapshot")),
-		`expected a cached snapshot, got ${cachedFiles.join(", ")}`,
-	);
-
-	const secondEvents: ProgressEvent[] = [];
-	const secondStarted = performance.now();
-	const vm2 = await Machine.boot({
-		template: "python-node",
-		onProgress: (event) => secondEvents.push(event),
-	});
-	const secondMs = performance.now() - secondStarted;
-	try {
-		assert.equal(
-			secondEvents.some((event) => event.stage === "install" || event.stage === "snapshot"),
-			false,
-			"cached boot must not reinstall or re-snapshot",
-		);
-		assert.ok(
-			secondMs < firstMs,
-			`cached boot (${secondMs} ms) should beat first build (${firstMs} ms)`,
-		);
-		assert.equal((await vm2.exec("python3 -c 'print(1+1)'")).stdout, "2\n");
-		assert.equal((await vm2.exec("node -e 'console.log(1+1)'")).stdout, "2\n");
-	} finally {
-		await vm2.stop();
-	}
-});
-
-test("ffmpeg template (ephemeral): builds once and runs ffmpeg", opts(300_000), async () => {
-	const events: ProgressEvent[] = [];
-	const vm = await Machine.boot({
-		template: "ffmpeg",
-		onProgress: (event) => events.push(event),
-	});
-	try {
-		const stages = events.map((event) => event.stage);
-		assert.ok(stages.includes("install"), `expected install, got ${stages.join(",")}`);
-		assert.ok(stages.includes("snapshot"), `expected snapshot, got ${stages.join(",")}`);
-		const version = await vm.exec("ffmpeg", ["-version"]);
-		assert.equal(version.exitCode, 0);
-		assert.match(version.stdout, /^ffmpeg version /);
-		const run = await vm.exec(
-			"ffmpeg -hide_banner -loglevel error -f lavfi -i sine=frequency=440:duration=0.1 -f null -",
-		);
-		assert.equal(run.exitCode, 0, `ffmpeg failed: ${run.stderr}`);
-	} finally {
-		await vm.stop();
-	}
-
-	const secondEvents: ProgressEvent[] = [];
-	const vm2 = await Machine.boot({
-		template: "ffmpeg",
-		onProgress: (event) => secondEvents.push(event),
-	});
-	try {
-		assert.equal(
-			secondEvents.some((event) => event.stage === "install"),
-			false,
-			"cached ffmpeg template must not reinstall",
-		);
-		assert.equal((await vm2.exec("ffmpeg -version")).exitCode, 0);
-	} finally {
-		await vm2.stop();
-	}
-});
+}
 
 test(
-	"python-node template (persist): installs into a data disk, keeps files and survives reset",
+	"alpine template: downloads the image and the documented apk workflow installs packages",
 	opts(300_000),
 	async () => {
 		const events: ProgressEvent[] = [];
 		const vm = await Machine.boot({
-			template: "python-node",
-			storage: { name: "work" },
+			template: "@nocket/alpine",
 			onProgress: (event) => events.push(event),
 		});
 		try {
-			assert.equal(vm.info.storage, "work");
-			assert.ok(events.some((event) => event.stage === "install"));
-			assert.equal(
-				events.some((event) => event.stage === "snapshot"),
-				false,
-				"persist boots do not snapshot",
+			assert.equal(vm.info.template, "@nocket/alpine");
+			assert.equal(vm.info.storage, "ephemeral");
+			assert.equal(vm.info.network, "on");
+			const downloads = events
+				.filter((event) => event.stage === "download")
+				.map((event) => event.detail);
+			assert.ok(
+				downloads.includes("downloaded"),
+				`expected a fresh download, got ${downloads.join(",")}`,
 			);
-			assert.equal((await vm.exec("python3 --version")).exitCode, 0);
-			const note = await vm.exec("sh", ["-c", "echo persistent > /home/user/keep.txt"]);
-			assert.equal(note.exitCode, 0);
+
+			const os = await vm.exec("cat /etc/os-release");
+			assert.equal(os.exitCode, 0);
+			assert.match(os.stdout, /ID=alpine/);
+			assert.match(os.stdout, /Alpine Linux/);
+
+			// The documented workflow: enable Alpine's community repository, then install
+			// the packages yourself (the hints in E_TEMPLATE errors name these commands).
+			const install = await vm.exec(
+				"sh",
+				[
+					"-lc",
+					"/etc/kw-apk-enable && sudo -n apk add --no-cache python3 nodejs npm ffmpeg >/dev/null 2>&1",
+				],
+				{ timeout: 240_000 },
+			);
+			assert.equal(install.exitCode, 0, install.stderr);
+			const python = await vm.exec("python3", ["-c", "print('hello from python')"]);
+			assert.equal(python.exitCode, 0, python.stderr);
+			assert.equal(python.stdout, "hello from python\n");
+			const node = await vm.exec("node", ["-e", "console.log(6 * 7)"]);
+			assert.equal(node.exitCode, 0, node.stderr);
+			assert.equal(node.stdout, "42\n");
+			const npm = await vm.exec("npm", ["--version"]);
+			assert.equal(npm.exitCode, 0, npm.stderr);
+			assert.match(npm.stdout, /^\d+\.\d+\.\d+\r?\n$/);
+			const ffmpeg = await vm.exec("ffmpeg", ["-version"]);
+			assert.equal(ffmpeg.exitCode, 0, ffmpeg.stderr);
+			assert.match(ffmpeg.stdout, /^ffmpeg version /);
 		} finally {
 			await vm.stop();
 		}
-		assert.ok(existsSync(join(cacheDir, "storage", "work.img")));
 
-		const secondEvents: ProgressEvent[] = [];
-		const vm2 = await Machine.boot({
-			template: "python-node",
+		// The image is cached under the provided cache directory.
+		const versions = await readdir(join(cacheDir, "distros"));
+		assert.ok(versions.length >= 1);
+		const images = await readdir(join(cacheDir, "distros", versions[0] as string));
+		assert.ok(images.includes("alpine.erofs"), `expected alpine.erofs in ${images.join(", ")}`);
+	},
+);
+
+test("alpine template: a second boot uses the cached image", opts(120_000), async () => {
+	const events: ProgressEvent[] = [];
+	const started = performance.now();
+	const vm = await Machine.boot({
+		template: "alpine",
+		onProgress: (event) => events.push(event),
+	});
+	const elapsed = performance.now() - started;
+	try {
+		assert.equal(vm.info.template, "@nocket/alpine");
+		assert.deepEqual(
+			events.filter((event) => event.stage === "download").map((event) => event.detail),
+			["cached"],
+		);
+		assert.ok(elapsed < 15_000, `cached boot took ${Math.round(elapsed)} ms`);
+		assert.equal((await vm.exec("uname", ["-s"])).stdout, "Linux\n");
+	} finally {
+		await vm.stop();
+	}
+});
+
+test(
+	"alpine template: persistent storage keeps files and resumes without a template",
+	opts(300_000),
+	async () => {
+		const first = await Machine.boot({
+			template: "alpine",
 			storage: { name: "work" },
-			onProgress: (event) => secondEvents.push(event),
 		});
 		try {
-			assert.equal(
-				secondEvents.some((event) => event.stage === "install"),
-				false,
-				"second boot must not reinstall",
-			);
-			assert.equal((await vm2.exec("cat /home/user/keep.txt")).stdout, "persistent\n");
-			assert.equal((await vm2.exec("python3 -c 'print(3*3)'")).stdout, "9\n");
-
-			await vm2.reset();
-			assert.equal(vm2.state, "running");
-			assert.equal((await vm2.exec("cat /home/user/keep.txt")).stdout, "persistent\n");
-			assert.equal((await vm2.exec("python3 -c 'print(4*4)'")).stdout, "16\n");
+			assert.equal(first.info.storage, "work");
+			assert.equal(first.info.template, "@nocket/alpine");
+			assert.equal((await first.exec("sh", ["-c", "echo note > /home/user/keep.txt"])).exitCode, 0);
+			// /data is owned by root; the default user writes there through sudo/root.
+			const dataWrite = await first.exec("sh", ["-c", "echo data > /data/keep.txt"], {
+				user: "root",
+			});
+			assert.equal(dataWrite.exitCode, 0, dataWrite.stderr);
 		} finally {
-			await vm2.stop();
+			await first.stop();
 		}
+		assert.ok(existsSync(join(cacheDir, "storage", "work.img")));
+		assert.ok(existsSync(join(cacheDir, "storage", "work.json")));
+		assert.equal(existsSync(join(cacheDir, "storage", "work.lock")), false);
+
+		const resumed = await Machine.boot({ storage: { name: "work" } });
+		try {
+			assert.equal(resumed.info.template, "@nocket/alpine");
+			assert.equal(resumed.info.storage, "work");
+			assert.equal((await resumed.exec("cat /home/user/keep.txt")).stdout, "note\n");
+			assert.equal((await resumed.exec("cat /data/keep.txt")).stdout, "data\n");
+			await resumed.reset();
+			assert.equal(resumed.state, "running");
+			assert.equal(resumed.info.template, "@nocket/alpine");
+			assert.equal((await resumed.exec("cat /home/user/keep.txt")).stdout, "note\n");
+			assert.equal((await resumed.exec("cat /data/keep.txt")).stdout, "data\n");
+		} finally {
+			await resumed.stop();
+		}
+
+		// A base-shell machine cannot reuse an alpine storage (fails before any I/O).
+		const mismatch = await rejectsWith(
+			Machine.boot({ template: "@nocket/base", storage: { name: "work" } }),
+			"E_STORAGE",
+			/belongs to @nocket\/alpine, not @nocket\/base/,
+		);
+		assert.match(mismatch.hint ?? "", /Boot with @nocket\/alpine/);
+	},
+);
+
+test(
+	"custom distro image: named storage resumes with the same image and rejects template-less resume",
+	opts(120_000),
+	async () => {
+		const versions = await readdir(join(cacheDir, "distros"));
+		const image = join(cacheDir, "distros", versions[0] as string, "alpine.erofs");
+		assert.ok(existsSync(image), "expected the cached alpine image from the previous tests");
+
+		const first = await Machine.boot({
+			template: { path: image },
+			storage: { name: "custom-img" },
+		});
+		try {
+			assert.equal(first.info.template, "custom");
+			assert.equal(first.info.storage, "custom-img");
+			const write = await first.exec("sh", ["-c", "echo custom > /data/custom.txt"], {
+				user: "root",
+			});
+			assert.equal(write.exitCode, 0, write.stderr);
+		} finally {
+			await first.stop();
+		}
+
+		// Without a template the storage cannot know which image to boot.
+		const noTemplate = await rejectsWith(
+			Machine.boot({ storage: { name: "custom-img" } }),
+			"E_STORAGE",
+			/was created from a custom distro image/,
+		);
+		assert.match(noTemplate.hint ?? "", /same template/);
+
+		const resumed = await Machine.boot({
+			template: { path: image },
+			storage: { name: "custom-img" },
+		});
+		try {
+			assert.equal(resumed.info.template, "custom");
+			assert.equal((await resumed.exec("cat /data/custom.txt")).stdout, "custom\n");
+		} finally {
+			await resumed.stop();
+		}
+
+		const mismatch = await rejectsWith(
+			Machine.boot({ template: "@nocket/base", storage: { name: "custom-img" } }),
+			"E_STORAGE",
+			/belongs to custom, not @nocket\/base/,
+		);
+		assert.match(mismatch.hint ?? "", /same custom template/);
 	},
 );
 
 test("expose() serves a guest server over a real loopback URL", opts(240_000), async () => {
-	const vm = await Machine.boot({ template: "alpine" });
-	const body = "hello from vmly\n";
+	const vm = await Machine.boot({ template: "@nocket/alpine" });
+	const body = "hello from nocket\n";
 	const response = `HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\nContent-Length: ${body.length}\\r\\nConnection: close\\r\\n\\r\\n${body}`;
 	const serve = `while true; do printf '${response}' | nc -l -p 8080 -w 2 >/dev/null 2>&1; done`;
 	try {
@@ -270,63 +320,87 @@ test(
 );
 
 test(
-	"vmly run --template python-node uses the cached template end to end",
-	opts(120_000),
+	"nocket template install/list/remove manage the alpine image in a fresh cache",
+	opts(300_000),
 	async () => {
-		const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
-			(resolve, reject) => {
-				const child = spawn(
-					process.execPath,
-					[SRC_CLI, "run", "--template", "python-node", "python3 -c 'print(5*5)'"],
-					{
-						env: { ...process.env, VMLY_CACHE_DIR: cacheDir, NO_COLOR: "1" },
-						stdio: ["pipe", "pipe", "pipe"],
-					},
-				);
-				let stdout = "";
-				let stderr = "";
-				child.stdout.setEncoding("utf8");
-				child.stderr.setEncoding("utf8");
-				child.stdout.on("data", (chunk: string) => {
-					stdout += chunk;
-				});
-				child.stderr.on("data", (chunk: string) => {
-					stderr += chunk;
-				});
-				child.on("error", reject);
-				child.on("close", (code) => resolve({ code, stdout, stderr }));
-				child.stdin.end();
-			},
-		);
-		assert.equal(result.code, 0, result.stderr);
-		assert.equal(result.stdout, "25\n");
-		assert.equal(result.stderr, "");
+		const freshCache = await mkdtemp(join(tmpdir(), "nocket-template-cli-"));
+		try {
+			const env = { NOCKET_CACHE_DIR: freshCache };
+			const initialList = await runCliProcess(["template", "list"], env);
+			assert.equal(initialList.code, 0, initialList.stderr);
+			assert.match(initialList.stdout, /@nocket\/alpine {2}not installed {2}Alpine Linux/);
+
+			const install = await runCliProcess(["template", "install", "@nocket/alpine"], env);
+			assert.equal(install.code, 0, install.stderr);
+			assert.equal(install.stdout, "installed @nocket/alpine\n");
+			const versions = await readdir(join(freshCache, "distros"));
+			assert.ok(versions.length >= 1);
+			assert.ok(existsSync(join(freshCache, "distros", versions[0] as string, "alpine.erofs")));
+
+			const installedList = await runCliProcess(["template", "list"], env);
+			assert.equal(installedList.code, 0, installedList.stderr);
+			assert.match(installedList.stdout, /@nocket\/alpine {2}installed {2}Alpine Linux/);
+
+			const run = await runCliProcess(
+				["run", "--template", "alpine", "head -1 /etc/os-release"],
+				env,
+			);
+			assert.equal(run.code, 0, run.stderr);
+			assert.match(run.stdout, /^NAME="Alpine Linux"/);
+			assert.equal(run.stderr, "");
+
+			const removed = await runCliProcess(["template", "remove", "@nocket/alpine"], env);
+			assert.equal(removed.code, 0, removed.stderr);
+			assert.equal(removed.stdout, "removed @nocket/alpine\n");
+			assert.equal(
+				existsSync(join(freshCache, "distros", versions[0] as string, "alpine.erofs")),
+				false,
+			);
+			const removedAgain = await runCliProcess(["template", "remove", "@nocket/alpine"], env);
+			assert.equal(removedAgain.code, 0);
+			assert.equal(removedAgain.stdout, "@nocket/alpine is not installed\n");
+		} finally {
+			await rm(freshCache, { recursive: true, force: true });
+		}
 	},
 );
 
-test("vmly template build uses the shared cache and exits 0", opts(120_000), async () => {
-	const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
-		(resolve, reject) => {
-			const child = spawn(process.execPath, [SRC_CLI, "template", "build", "python-node"], {
-				env: { ...process.env, VMLY_CACHE_DIR: cacheDir, NO_COLOR: "1" },
-				stdio: ["pipe", "pipe", "pipe"],
-			});
-			let stdout = "";
-			let stderr = "";
-			child.stdout.setEncoding("utf8");
-			child.stderr.setEncoding("utf8");
-			child.stdout.on("data", (chunk: string) => {
-				stdout += chunk;
-			});
-			child.stderr.on("data", (chunk: string) => {
-				stderr += chunk;
-			});
-			child.on("error", reject);
-			child.on("close", (code) => resolve({ code, stdout, stderr }));
-			child.stdin.end();
-		},
-	);
-	assert.equal(result.code, 0, result.stderr);
-	assert.equal(result.stdout, "template python-node ready\n");
-	assert.equal(result.stderr, "");
-});
+test(
+	"nocket run --template alpine uses the shared cache and resumes its storage without --template",
+	opts(120_000),
+	async () => {
+		const result = await runCliProcess(["run", "--template", "@nocket/alpine", "echo via-cli"], {
+			NOCKET_CACHE_DIR: cacheDir,
+		});
+		assert.equal(result.code, 0, result.stderr);
+		assert.equal(result.stdout, "via-cli\n");
+		assert.equal(result.stderr, "");
+
+		const stored = await runCliProcess(
+			[
+				"run",
+				"--template",
+				"@nocket/alpine",
+				"--storage",
+				"cli-alpine",
+				"echo stored > /home/user/cli.txt",
+			],
+			{ NOCKET_CACHE_DIR: cacheDir },
+		);
+		assert.equal(stored.code, 0, stored.stderr);
+
+		const resumed = await runCliProcess(
+			["run", "--storage", "cli-alpine", "cat /home/user/cli.txt"],
+			{ NOCKET_CACHE_DIR: cacheDir },
+		);
+		assert.equal(resumed.code, 0, resumed.stderr);
+		assert.equal(resumed.stdout, "stored\n");
+
+		const mismatch = await runCliProcess(
+			["run", "--template", "@nocket/base", "--storage", "cli-alpine", "true"],
+			{ NOCKET_CACHE_DIR: cacheDir },
+		);
+		assert.equal(mismatch.code, 1);
+		assert.match(mismatch.stderr, /belongs to @nocket\/alpine, not @nocket\/base/);
+	},
+);

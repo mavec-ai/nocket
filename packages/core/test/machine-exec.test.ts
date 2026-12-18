@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type MemoryFs, PtyError } from "unkernel";
-import { createVmly, MachineError } from "../src/index.ts";
+import { createNocket, MachineError } from "../src/index.ts";
 import { STOP_GRACE_MS } from "../src/machine.ts";
 import {
 	createFakePty,
@@ -13,7 +13,7 @@ import {
 
 function machineWith(options: FakeRuntimeOptions = {}) {
 	const runtime = new FakeRuntime(options);
-	const { Machine } = createVmly(runtime);
+	const { Machine } = createNocket(runtime);
 	return { runtime, Machine };
 }
 
@@ -454,7 +454,7 @@ test("expose uses the runtime host endpoint when available and closes it on stop
 			innerClosed++;
 		},
 	});
-	const { Machine } = createVmly(runtime);
+	const { Machine } = createNocket(runtime);
 	const vm = await Machine.boot({ template: "alpine" });
 	const kernel = runtime.kernels[0] as FakeKernel;
 	const endpoint = await vm.expose(3000);
@@ -483,7 +483,7 @@ test("expose uses the runtime host endpoint when available and closes it on stop
 test("expose falls back to fetch over vsock on platforms without host endpoints", async () => {
 	const { runtime, Machine } = machineWith({
 		name: "web",
-		supports: { hostEndpoints: false, storage: false, snapshotTemplates: false },
+		supports: { hostEndpoints: false, storage: false },
 		noDefaultNet: true,
 		distro: undefined,
 	});
@@ -595,7 +595,7 @@ test("expose() racing stop() yields a closed endpoint and never leaks it", async
 		new Promise((resolve) => {
 			releaseEndpoint = resolve;
 		});
-	const { Machine } = createVmly(runtime);
+	const { Machine } = createNocket(runtime);
 	const vm = await Machine.boot();
 	const exposePromise = vm.expose(3000);
 	const stopPromise = vm.stop();
@@ -628,7 +628,7 @@ test("expose() rejects and closes the endpoint when the guest exits during creat
 		new Promise((resolve) => {
 			releaseEndpoint = resolve;
 		});
-	const { Machine } = createVmly(runtime);
+	const { Machine } = createNocket(runtime);
 	const vm = await Machine.boot();
 	const kernel = runtime.kernels[0] as FakeKernel;
 	const exposePromise = vm.expose(3000);
@@ -649,7 +649,7 @@ test("expose() rejects and closes the endpoint when the guest exits during creat
 
 test("concurrent reset() calls are serialized and never leak kernels", async () => {
 	const runtime = new FakeRuntime();
-	const { Machine } = createVmly(runtime);
+	const { Machine } = createNocket(runtime);
 	const vm = await Machine.boot();
 	await Promise.all([vm.reset(), vm.reset()]);
 	assert.equal(runtime.kernels.length, 3);

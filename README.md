@@ -29,11 +29,11 @@ await vm.restore(snap); // back exactly where it stopped
 await vm.stop();
 ```
 
-> **Status — 0.3.0.** Published on npm: `@nocket/node` (Node SDK + runtime),
-> `@nocket/cli` (the `nocket` command), `@nocket/core` and `@nocket/web` (browser
-> SDK); `@nocket/mcp` (the MCP sandbox server) is added in the next release. They
-> are versioned in lockstep with Changesets. Android, iOS, React Native and
-> Flutter shells are planned for M2–M4 (see [Roadmap](#roadmap)).
+> **Status — 0.4.0.** Published on npm: `@nocket/node` (Node SDK + runtime),
+> `@nocket/cli` (the `nocket` command), `@nocket/core`, `@nocket/web` (browser SDK)
+> and `@nocket/mcp` (the MCP sandbox server). They are versioned in lockstep with
+> Changesets. Android, iOS, React Native and Flutter shells are planned for M2–M4
+> (see [Roadmap](#roadmap)).
 
 ## Why Nocket
 

@@ -1,10 +1,71 @@
 # Research: worker-hosted kernel and OPFS storage for `@nocket/web`
 
 **Date:** 2026-12-19
-**Status:** research / proposal (not implemented)
+**Status:** Phase B implemented (worker-hosted kernel with IndexedDB storage and
+inline fallback); Phase C (OPFS storage) is proposed and not implemented.
 **Scope:** decide whether and how `@nocket/web` should move the unkernel kernel
 into a dedicated Web Worker and use OPFS for persistent data disks, without
 changing the universal `@nocket/core` `Machine` API.
+
+## Phase B implementation update (2026-12-19)
+
+Implemented in `@nocket/web` without changing `@nocket/core` or the storage/archive
+formats:
+
+- `createWebRuntime({ transport })` accepts `"auto"` (default), `"worker"` or
+  `"inline"`. `createWebNocket({ transport })` is the public factory; the default
+  `Machine` singleton uses `"auto"`. `info.transport` reports `"messages"` (normal
+  worker), `"shared"` (cross-origin isolated worker) or `"inline"`.
+- `packages/web/src/worker.ts` probes a blob module worker once per runtime. Auto
+  mode uses the worker when the probe succeeds and no custom network backend/policy
+  is present; otherwise it runs inline. Explicit `"worker"` rejects with
+  `E_UNSUPPORTED` and a hint naming `worker-src blob:` and
+  `createWebNocket({ transport: "inline" })`. A worker that fails to start is
+  retried inline in auto mode; real distro/storage/boot errors are not retried.
+- Pending storage books are discarded on final failure in either transport; storage
+  probes, Web Locks, metadata, commit/discard and `.nocket` archives stay on the page
+  thread and operate on the same IndexedDB disk the worker attaches.
+- Custom `NetBackend`/policy closures run on the inline transport (auto picks it;
+  explicit `"worker"` rejects with `E_UNSUPPORTED`). The default browser
+  network-off / `net: "auto"` path runs in the worker.
+
+Verified with the browser suites in system Chrome, Playwright Firefox 162 and WebKit
+27.2 on 2026-12-19:
+
+- Base and bundled Alpine boot, `exec`/`spawn`/`fs`, default `/work` and custom
+  `MemoryFs` mounts, `syncMounts`, `expose().fetch()` against a real guest HTTP
+  server, snapshots/restore and reset all work through `WorkerKernel` with no extra
+  worker asset (the engine's self-contained bundle carries the blob worker).
+- Persistent storages work end to end in the worker: create/write/lock/resume,
+  snapshot-restore, corrupt/orphan/missing-disk errors, failed boot cleanup,
+  list/remove/export/import and `.nocket` archives. The page-realm IDB monkeypatch
+  only applies to explicit inline mode; worker failed-boot cleanup is covered through
+  a real failing Alpine boot.
+- **CSP:** with `worker-src blob:` and `script-src 'self' 'wasm-unsafe-eval'`, the
+  worker boots with `transport: "messages"` and no console errors. A separate
+  `script-src blob:` was not needed. With `worker-src 'none'`, auto falls back
+  inline (including storage persistence), stores no leftovers for a rejected
+  explicit worker boot, and explicit `"worker"` fails with `E_UNSUPPORTED`; only the
+  expected CSP violation messages appear in the console.
+- **COOP/COEP:** with `Cross-Origin-Opener-Policy: same-origin` and
+  `Cross-Origin-Embedder-Policy: require-corp`, the worker uses `"shared"` transport
+  and `Machine.boot({ cpus: 2 })` reports `info.cpus === 2` (`nproc` = 2) in all
+  three engines. Without isolation the same boot limits actual CPUs to 1;
+  `info.transport` stays `"messages"`.
+- **Observed timings** (single run per engine on this machine, localhost static
+  server; boot is `Machine.boot()` on base / Alpine; CPU load is a 1 s guest
+  `timeout 1 yes > /dev/null` loop; timer samples every 5 ms):
+
+  | Engine  | boot base inline / worker (ms) | boot Alpine inline / worker (ms) | CPU load timer ticks inline / worker | max page gap inline / worker (ms) |
+  | ------- | ------------------------------ | -------------------------------- | ------------------------------------ | --------------------------------- |
+  | Chrome  | 50 / 54                        | 57 / 60                          | 25 / 207                             | 43 / 6                            |
+  | Firefox | 384 / 224                      | 230 / 207                        | 53 / 215                             | 31 / 14                           |
+  | WebKit  | 50 / 49                        | 48 / 72                          | 53 / 140                             | 23 / 10                           |
+
+  Worker boot matches inline boot within normal local variance; the worker keeps the
+  page event loop much jitter-free during guest CPU load (~3–7× more timer ticks,
+  lower maximum gap). These are local observations, not universal benchmarks; OPFS
+  end-to-end performance is still unmeasured (Phase C).
 
 ## What the pinned engine already provides
 
@@ -51,7 +112,7 @@ a worker", and "Boot options and helpers"):
   against the worker boot-spec list; the default browser network is off, so
   the common case needs no network spec.
 
-## Current `@nocket/web` shape
+## `@nocket/web` shape before Phase B
 
 - `createWebRuntime()` is inline: `createKernel()` runs the kernel on the page
   thread. `storage.ts` stores metadata in `localStorage`, locks with Web Locks
@@ -79,42 +140,51 @@ a worker", and "Boot options and helpers"):
 
 ## Recommended plan (phased, each phase independently shippable)
 
-1. **Spike B (worker + IDB):** add a runtime option to `createWebRuntime` (or
-   a separate `createWorkerWebRuntime` internally) that passes `worker: true`
-   and disk/network specs. Verify in Chrome/Firefox/WebKit: bundle loads
-   (blob worker allowed), base + Alpine boot, `exec`/`spawn`/`fs`/mounts,
-   `expose().fetch`, snapshots/restore, storage lock/commit/discard, archive
-   export/import still work. Measure boot time and a CPU-bound command's effect
-   on page responsiveness. Check CSP guidance (`worker-src blob:` and
-   `script-src` implications) and document it.
-2. **Decide the default:** if B is green on all engines and overhead is small
-   (worker startup ~tens of ms), make worker mode the default when
-   `Worker`/`URL.createObjectURL` are available, with inline fallback for
-   contexts that block blob workers (CSP, sandboxed iframes) selected via a
-   documented option. Keep `supports` and Machine API unchanged.
-3. **OPFS (Phase C):** implement OPFS probing/inspection via `dataDiskInfo`,
-   migrate-on-first-boot behind an explicit option (with progress + quota
-   error mapping), extend `list/remove/export/import` to OPFS (export can use
-   the worker's disk APIs or a worker-side export path), and keep IDB as the
-   fallback for browsers/pages where OPFS is unavailable. Engine migration is
-   one-way, so keep a backup/export path and clear error hints.
-4. **COOP/COEP (optional):** document headers for users who want shared
-   transport and multi-CPU (`cpus > 1`), add them to the demo only after
-   checking third-party assets, and surface `cpuLimit` reasons when the page is
-   not isolated.
+1. **Spike B (worker + IDB) — DONE:** implemented `transport: "auto" | "worker" |
+   "inline"` with a cached blob-worker probe, page-side storage/mounts/archives,
+   CSP fallback and explicit-worker errors; verified in Chrome, Firefox and WebKit
+   (see the Phase B update above).
+2. **Decide the default — DONE:** worker is the default with inline fallback when
+   blob workers are blocked/unavailable; `createWebNocket({ transport: "inline" })`
+   is the documented override. `supports` and the `Machine` API are unchanged.
+3. **COOP/COEP (optional) — DOCUMENTED + TESTED:** headers and behavior are covered
+   in `packages/web/README.md` and tested in all three engines; the demo stays
+   without COOP/COEP (no third-party assets are embedded, so enabling it later is
+   optional).
+4. **OPFS (Phase C) — NEXT:** implement OPFS probing/inspection via
+   `dataDiskInfo`, migrate-on-first-boot behind an explicit option (with progress
+   - quota error mapping), extend `list/remove/export/import` to OPFS (export can
+     use the worker's disk APIs or a worker-side export path), and keep IDB as the
+     fallback for browsers/pages where OPFS is unavailable. Engine migration is
+     one-way, so keep a backup/export path and clear error hints; worker-hosted
+     kernels are now available to host `OpfsDisk`.
 
-## Open questions to answer in the spike
+## Open questions answered in the Phase B spike
 
-- Does the bundled blob worker work under Firefox/WebKit and under the demo's
-  Vercel headers without extra worker assets?
-- Does `Machine.expose().fetch()` and `MemoryFs` `/work` work through
-  `WorkerKernel`'s host-side vsock, and does `snapshot()`/`restore()` preserve
-  the current core behavior?
-- Which network backends can be expressed as worker boot specs (wisp/custom
-  `NetBackend`), and how should `@nocket/web` report an unsupported backend in
-  worker mode?
-- What is the measured latency/throughput difference between IDB-inline,
-  IDB-worker and OPFS-worker on real Alpine workloads (boot, `apk add`,
-  file-heavy writes, CPU-bound loop)?
-- How do CSP and `worker-src blob:` behave in typical embedding apps, and how
-  does `file://`/insecure context fall back?
+- **Bundle/worker under Firefox/WebKit/demo:** yes — the self-contained bundle
+  works with no extra worker asset in Chrome, Firefox and WebKit, including the
+  static demo (no CSP headers, same-origin wasm/Range assets).
+- **`expose().fetch()`, mounts and snapshots through the worker:** yes — real guest
+  HTTP fetch, `/work` and custom `MemoryFs` mounts and snapshot/restore all pass.
+- **Worker network backends:** the core API passes `NetBackend`/policy closures,
+  which are not serializable engine specs. Auto runs them inline; explicit worker
+  rejects with `E_UNSUPPORTED`. A future serializable wisp spec could move them into
+  the worker without changing this default.
+- **CSP/`worker-src blob:`:** `worker-src blob:` + `'wasm-unsafe-eval'` is sufficient
+  and tested; `worker-src 'none'` falls back inline; `file://`/insecure contexts lack
+  blob-worker/WebAssembly support and already fail `checkSupport()` or use inline
+  where workers are unavailable.
+- **IDB-inline vs IDB-worker:** boot is comparable; the worker cuts page event-loop
+  jitter under CPU load (table above). OPFS throughput and `apk add`/file-heavy
+  comparisons remain open for Phase C.
+
+## Remaining open questions for Phase C (OPFS)
+
+- OPFS extent-file export/import integration with the existing `NOCKET-STORAGE-BACKUP 1`
+  archive contract, including quota checks and corruption/rollback paths.
+- Migration UX and lock fencing between legacy IndexedDB disks and new OPFS disks,
+  including multi-tab races and one-way migration failure recovery.
+- OPFS performance on real Alpine workloads (`apk add`, file-heavy writes, snapshots)
+  and Safari/private-window behavior where OPFS may be unavailable.
+- Whether the default should stay IndexedDB or switch to OPFS per engine after the
+  above is measured.

@@ -7,7 +7,11 @@
 - **Web:** `net: "auto"` means no network (there are no host sockets). Pass a
   `NetBackend` (for example `wispBackend("wss://…")` from `@nocket/web`) to give
   the guest a network — without one, `apk add` inside browser Alpine cannot reach
-  a repository. Policy rules apply to that backend like on Node.
+  a repository. Policy rules apply to that backend like on Node. Custom
+  `NetBackend`/policy closures run on the inline page-thread transport (auto
+  selects inline automatically for them); `createWebNocket({ transport: "worker" })`
+  rejects them with `E_UNSUPPORTED` because function backends cannot cross into a
+  worker. The default network-off browser machines run in the worker.
 - `net: "off"` boots without a network device at all.
 - `net: <NetBackend>` uses your own backend. A user backend passed to
   `Machine.boot` is wrapped per kernel in a managed facade: the engine closing

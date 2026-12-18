@@ -136,6 +136,12 @@ console.log((await vm.exec("uname -s")).stdout); // Linux
 await vm.stop();
 ```
 
+`Machine.boot()` runs the kernel in a dedicated Web Worker by default and falls
+back to the inline page-thread kernel when blob workers are blocked or
+unavailable. Use `createWebNocket({ transport: "worker" | "inline" })` to pick one
+explicitly; with a Content-Security-Policy allow `worker-src blob:` (details in
+[`packages/web/README.md`](packages/web/README.md#worker-transport-csp-and-multi-cpu)).
+
 Try the persistent Alpine demo live at <https://nocket-ten.vercel.app/>, or run
 it locally:
 
@@ -289,7 +295,11 @@ template base**:
   `persist` naming, template resume, base mismatch and in-use errors work like
   Node (`E_STORAGE`), and there are no disk or lock files. Storage is scoped to
   the browser origin (not shared across browsers or devices); clearing site data
-  removes it. OPFS/dedicated-worker storage is not used yet (see the
+  removes it. The kernel runs in a dedicated Web Worker by default (inline fallback
+  when blob workers are unavailable or blocked by CSP; CSP and COOP/COEP notes are
+  in [`packages/web/README.md`](packages/web/README.md#worker-transport-csp-and-multi-cpu))
+  and attaches the same IndexedDB disk; storage management/archives stay on the
+  page thread. OPFS storage is not used yet (see the
   [worker/OPFS research](docs/research/2026-12-19-browser-worker-opfs.md)).
 - **Managing and backing up storages:** `nocket storage list` reports `ready`,
   `in-use`, `corrupt`, `missing-disk` and `orphan` entries; `nocket storage
@@ -443,10 +453,10 @@ boundary — see [Network policy](docs/guides/network-policy.md).
 
 ## Platform support
 
-| Platform               | Package                                                      | Engine requirement                                          | Notes                                                                                                                                                                                                                                                                                                    |
-| ---------------------- | ------------------------------------------------------------ | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node.js (macOS, Linux) | `@nocket/node`, `@nocket/cli`, `@nocket/core`, `@nocket/mcp` | Node ≥ 24.20 with JSPI (tested on 24.24.0)                  | Full feature set, plus the MCP agent sandbox server. Windows is untested.                                                                                                                                                                                                                                |
-| Browsers               | `@nocket/web`                                                | Chrome/Edge 137+, Firefox 153+, Safari 27+ (iOS/iPadOS 27+) | `@nocket/base`, bundled `@nocket/alpine` (Range-capable static host), `{ url }` distro, IndexedDB persistent storage (Web Locks) with list/remove/export/import, `fs`, snapshots, `expose().fetch`, policy/custom `NetBackend`. No host sockets, `{ path }`, OPFS storage or browser network by default. |
+| Platform               | Package                                                      | Engine requirement                                          | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------------------- | ------------------------------------------------------------ | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node.js (macOS, Linux) | `@nocket/node`, `@nocket/cli`, `@nocket/core`, `@nocket/mcp` | Node ≥ 24.20 with JSPI (tested on 24.24.0)                  | Full feature set, plus the MCP agent sandbox server. Windows is untested.                                                                                                                                                                                                                                                                                                                                                             |
+| Browsers               | `@nocket/web`                                                | Chrome/Edge 137+, Firefox 153+, Safari 27+ (iOS/iPadOS 27+) | `@nocket/base`, bundled `@nocket/alpine` (Range-capable static host), `{ url }` distro, worker-hosted kernel by default (inline fallback; optional COOP/COEP for shared transport and multi-CPU), IndexedDB persistent storage (Web Locks) with list/remove/export/import, `fs`, snapshots, `expose().fetch`, policy/custom `NetBackend` (inline transport). No host sockets, `{ path }`, OPFS storage or browser network by default. |
 
 Known limits inherited from the engine: no IPv6; no inbound connections except
 through `expose()`; CPU-heavy work (e.g. video transcoding) is much slower than
@@ -469,11 +479,12 @@ Playwright Firefox 162 and WebKit 27.2 (Safari 27.2 engine) on every CI run with
   with safe defaults, serialized tools, idle shutdown and real-VM tests; storage
   management and `.nocket` sparse backup archives in Node CLI/SDK and `@nocket/web`.
 - **M2 next — Browser parity & Android:** browser persistent storage
-  (IndexedDB + Web Locks), bundled Alpine image and storage backups in
-  `@nocket/web` are implemented; worker-hosted kernel + OPFS storage are
-  researched in `docs/research/2026-12-19-browser-worker-opfs.md`; remaining:
-  worker/OPFS implementation, Kotlin library, headless WebView host with
-  COOP/COEP, native socket `NetBackend` over a bridge, lifecycle snapshot/resume.
+  (IndexedDB + Web Locks), bundled Alpine image, storage backups and the
+  worker-hosted kernel (Phase B, worker default with inline fallback) in
+  `@nocket/web` are implemented; remaining: OPFS storage (Phase C, see
+  `docs/research/2026-12-19-browser-worker-opfs.md`), Kotlin library, headless
+  WebView host with COOP/COEP, native socket `NetBackend` over a bridge,
+  lifecycle snapshot/resume.
 - **M3 — iOS:** Swift Package (`WKWebView`, `WKURLSchemeHandler`,
   `Network.framework` backend).
 - **M4 — Extensions & wrappers:** community templates, plugin API, desktop

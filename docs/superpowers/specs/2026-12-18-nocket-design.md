@@ -42,8 +42,8 @@ everything else an extension._
 - IPv6, inbound connections, Windows-specific testing.
 - Built-in package recipes (`python-node`, `ffmpeg`, …), template snapshot caches and
   package markers — removed in 0.2.0.
-- OPFS/dedicated-worker browser storage, host sockets in the browser, and native mobile
-  shells (M2/M3: Android library, iOS Swift Package, RN, Flutter).
+- OPFS browser storage, host sockets in the browser, and native mobile shells
+  (M2/M3: Android library, iOS Swift Package, RN, Flutter).
 
 ## 4. Anti-goals
 
@@ -316,8 +316,11 @@ bundle (`datadisk` template via `createImageFromKwsparse`). Layout in the Node r
   storage's metadata is committed only after the kernel booted and the disk verified;
   failed first boots delete the partial database and leave no metadata. Engine
   fallback-to-memory log lines are turned into `E_STORAGE` instead of silently degrading.
-  Storage is scoped to the browser origin; no files or lock files exist; OPFS and
-  dedicated-worker kernels are not used yet (research: `docs/research/2026-12-19-browser-worker-opfs.md`).
+  Storage is scoped to the browser origin; no files or lock files exist. The kernel
+  runs in a dedicated Web Worker by default (`transport: "auto"`; inline fallback
+  when blob workers are blocked/unavailable) and attaches the same IndexedDB disk
+  from the worker; storage probing/locks/metadata/archives stay on the page thread.
+  OPFS storage is not used yet (research: `docs/research/2026-12-19-browser-worker-opfs.md`).
 
 #### Storage management and backup
 
@@ -509,20 +512,34 @@ flags/arguments → `E_OPTION`-style usage error exit 2 with hint.
 
 ### 7.11 Web
 
-`@nocket/web` exports `Machine`, `MachineError`, `isMachineError`, `OFFICIAL_TEMPLATES`,
-`officialTemplate`, types and re-exports `MemoryFs`, `wispBackend`, `fetchRoutes` for
-convenience. Browser support: JSPI required (Chrome/Edge 137+, Firefox 153+, Safari
-27+). `Machine.boot()` boots the base shell inline. `@nocket/alpine` boots the bundled
-same-origin image (`dist/alpine.erofs`, Range requests required); `template: { url }`
-cold-boots a hosted distro image, and image load failures map to `E_TEMPLATE` with a
-Range/CORS hint (`BootError` stage/`distro:` failures are recognized; other boot errors
-keep their normal mapping). Persistent storage (IndexedDB + Web Locks), snapshots,
-`/work` `MemoryFs`, `syncMounts`, `exec` (`maxOutputBytes`, timeout/abort), `spawn`,
-`shell`, `expose().fetch`, policy and custom net backends work; browser `net: "auto"`
-is off (pass a `NetBackend` for guest network). Host image `{ path }` is rejected by
-the web runtime with `E_UNSUPPORTED`. The build emits `dist/index.mjs` (with chunks,
+`@nocket/web` exports `Machine`, `createWebNocket({ transport })`, `MachineError`,
+`isMachineError`, `OFFICIAL_TEMPLATES`, `officialTemplate`, storage management helpers
+and types, and re-exports `MemoryFs`, `wispBackend`, `fetchRoutes` for convenience.
+Browser support: JSPI required (Chrome/Edge 137+, Firefox 153+, Safari 27+).
+`Machine.boot()` boots in a dedicated Web Worker by default (`transport: "auto"`:
+one cached blob module worker probe; inline fallback when `Worker`/blob URLs are
+blocked by CSP or unavailable, with worker-only startup failures retried inline) and
+`vm.info.transport` reports `"messages"` (normal worker), `"shared"` (cross-origin
+isolated worker with COOP `same-origin` + COEP `require-corp`, where `cpus > 1`
+works) or `"inline"`. Explicit `transport: "worker"` rejects with `E_UNSUPPORTED`
+and an actionable CSP/inline hint when workers cannot start; explicit `"inline"`
+always runs on the page thread. Custom `NetBackend`/policy closures cannot cross into
+a worker: auto uses inline for them, explicit worker rejects with `E_UNSUPPORTED`.
+Storage remains IndexedDB on the page and in the worker (OPFS is Phase C).
+`@nocket/alpine` boots the bundled same-origin image (`dist/alpine.erofs`, Range
+requests required); `template: { url }` cold-boots a hosted distro image, and image
+load failures map to `E_TEMPLATE` with a Range/CORS hint (`BootError` stage/`distro:`
+failures are recognized; other boot errors keep their normal mapping). Persistent
+storage (IndexedDB + Web Locks), snapshots, `/work` and custom `MemoryFs` mounts,
+`syncMounts`, `exec` (`maxOutputBytes`, timeout/abort), `spawn`, `shell`,
+`expose().fetch`, policy and custom net backends work; browser `net: "auto"` is off
+(pass a `NetBackend` for guest network). Host image `{ path }` is rejected by the web
+runtime with `E_UNSUPPORTED`. The build emits `dist/index.mjs` (with chunks,
 `unkernel` inlined) plus `dist/unkernel.wasm` and `dist/alpine.erofs` next to it;
-browser usage is one module import from `dist/`.
+browser usage is one module import from `dist/`. Browser tests cover worker and
+inline transports, CSP `worker-src blob:` / `worker-src 'none'` fallback+error,
+COOP/COEP shared transport and 2 CPUs, custom mounts/expose fetch, storage/archive
+round-trips and a responsiveness comparison in Chrome/Firefox/WebKit.
 
 `apps/demo` is a private static app (plain ESM, no framework or bundler) built by
 copying the demo sources plus `packages/web/dist` into `apps/demo/dist/nocket/`; it
@@ -612,11 +629,11 @@ vercel.json     Vercel config: build:demo + output apps/demo/dist
   storage list/remove/export/import with `.nocket` archives in Node CLI/SDK and
   `@nocket/web`; browser worker/OPFS research doc.
 - **M2 next — Browser parity & Android:** IndexedDB persistent storage (Web Locks,
-  metadata), storage backups and bundled same-origin Alpine image in `@nocket/web`
-  are implemented; remaining: worker-hosted kernel + OPFS storage (see
-  `docs/research/2026-12-19-browser-worker-opfs.md`), Kotlin library, headless
-  WebView host with COOP/COEP, native socket `NetBackend` over a socket bridge,
-  lifecycle snapshot/resume.
+  metadata), storage backups, bundled same-origin Alpine image and worker-hosted
+  kernel with inline fallback (Phase B) in `@nocket/web` are implemented; remaining:
+  OPFS storage (Phase C, see `docs/research/2026-12-19-browser-worker-opfs.md`),
+  Kotlin library, headless WebView host with COOP/COEP, native socket `NetBackend`
+  over a socket bridge, lifecycle snapshot/resume.
 - **M3 — iOS:** Swift Package (`WKWebView`, `WKURLSchemeHandler`, `Network.framework`
   backend).
 - **M4 — Extensions & wrappers:** community templates under `@user/*`, plugin API,
@@ -635,8 +652,9 @@ vercel.json     Vercel config: build:demo + output apps/demo/dist
   changing one constant and hosting the same verified file.
 - Storage metadata is a versioned on-disk format (`version: 1`); future format changes
   must migrate or reject cleanly (never silently reinterpret).
-- Browser storage is IndexedDB-inline and origin-scoped; OPFS/worker storage, cross-tab
-  coordination beyond Web Locks and backup/export of browser storages are future work.
+- Browser storage is IndexedDB (origin-scoped; worker-hosted kernel with inline
+  fallback); OPFS storage, cross-tab coordination beyond Web Locks and any further
+  backup/export extensions are future work.
 - The browser bundle carries `alpine.erofs` (~4 MB), which requires a Range-capable
   static host; servers that ignore `Range` fail Alpine boot with a typed `E_TEMPLATE`
   hint. `@nocket/base` needs no image. `apps/demo` is configured for Vercel static
@@ -645,7 +663,8 @@ vercel.json     Vercel config: build:demo + output apps/demo/dist
   `apps/demo/README.md`).
 - `@nocket/mcp` is a new npm package: its trusted publisher must be configured
   on npm before the first automated publish (like the other packages).
-- Worker-hosted kernels and OPFS storage are the next browser milestone; until
-  then browser storage is IndexedDB-inline and storage archives are the supported
-  backup path (`docs/research/2026-12-19-browser-worker-opfs.md`).
+- OPFS storage is the next browser milestone (Phase C); the worker-hosted kernel with
+  IndexedDB storage and inline fallback is implemented (Phase B), and storage
+  archives remain the supported backup path
+  (`docs/research/2026-12-19-browser-worker-opfs.md`).
 - Native shells are honestly out of current scope.

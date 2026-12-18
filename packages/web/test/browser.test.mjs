@@ -175,6 +175,13 @@ try {
 		out.missingBinary = await errorOf(vm.exec("definitely-not-a-command", []));
 		out.shellMissing = await vm.exec("definitely-not-a-command");
 
+		const proc = await vm.spawn("sh", ["-c", "echo out1; echo err1 >&2; exit 6"]);
+		out.spawn = {
+			stdout: await new Response(proc.stdout).text(),
+			stderr: await new Response(proc.stderr).text(),
+			exit: await proc.exited,
+		};
+
 		await vm.fs.write("/work/hello.txt", "from-host");
 		out.fsRead = await vm.fs.readText("/work/hello.txt");
 		out.fsList = await vm.fs.list("/work");
@@ -244,6 +251,11 @@ try {
 	assert.equal(results.missingBinary.code, "E_NOT_FOUND");
 	assert.match(results.missingBinary.hint ?? "", /apk add/);
 	assert.equal(results.shellMissing.exitCode, 127);
+	assert.deepEqual(results.spawn, {
+		stdout: "out1\n",
+		stderr: "err1\n",
+		exit: { exitCode: 6, signal: null },
+	});
 
 	assert.equal(results.fsRead, "from-host");
 	assert.deepEqual(results.fsList, [{ name: "hello.txt", type: "file" }]);

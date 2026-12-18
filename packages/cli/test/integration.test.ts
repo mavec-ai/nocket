@@ -269,6 +269,41 @@ test(
 	},
 );
 
+test(
+	"vmly run --template python-node uses the cached template end to end",
+	opts(120_000),
+	async () => {
+		const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
+			(resolve, reject) => {
+				const child = spawn(
+					process.execPath,
+					[SRC_CLI, "run", "--template", "python-node", "python3 -c 'print(5*5)'"],
+					{
+						env: { ...process.env, VMLY_CACHE_DIR: cacheDir, NO_COLOR: "1" },
+						stdio: ["pipe", "pipe", "pipe"],
+					},
+				);
+				let stdout = "";
+				let stderr = "";
+				child.stdout.setEncoding("utf8");
+				child.stderr.setEncoding("utf8");
+				child.stdout.on("data", (chunk: string) => {
+					stdout += chunk;
+				});
+				child.stderr.on("data", (chunk: string) => {
+					stderr += chunk;
+				});
+				child.on("error", reject);
+				child.on("close", (code) => resolve({ code, stdout, stderr }));
+				child.stdin.end();
+			},
+		);
+		assert.equal(result.code, 0, result.stderr);
+		assert.equal(result.stdout, "25\n");
+		assert.equal(result.stderr, "");
+	},
+);
+
 test("vmly template build uses the shared cache and exits 0", opts(120_000), async () => {
 	const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
 		(resolve, reject) => {

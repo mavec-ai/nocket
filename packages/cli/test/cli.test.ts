@@ -97,6 +97,14 @@ test("vmly run propagates the guest exit code and stderr", async () => {
 	assert.equal(errored.stderr, "err");
 });
 
+test("vmly run maps a guest command killed by a signal to 128 + signal", async () => {
+	const result = await runCli(["run", "kill -9 $$"]);
+	assert.equal(result.code, 137);
+	const json = await runCli(["run", "--json", "kill -9 $$"]);
+	assert.equal(json.code, 137);
+	assert.deepEqual(JSON.parse(json.stdout), { stdout: "", stderr: "", exitCode: null, signal: 9 });
+});
+
 test("vmly run --json prints one JSON result line and keeps the exit code", async () => {
 	const ok = await runCli(["run", "--json", "echo hi"]);
 	assert.equal(ok.code, 0);

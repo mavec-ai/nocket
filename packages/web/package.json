@@ -9,7 +9,9 @@
 		"node": ">=24.20"
 	},
 	"files": [
-		"dist"
+		"dist",
+		"LICENSE",
+		"README.md"
 	],
 	"exports": {
 		".": {

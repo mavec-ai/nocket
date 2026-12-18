@@ -22,7 +22,15 @@ export function createWebRuntime(): Runtime {
 			return checkSupport();
 		},
 		async createKernel(options) {
-			return (await createKernel(options)) as KernelHandle;
+			return (await createKernel({
+				...options,
+				log: (message: string) => {
+					const debug = (globalThis as { VMLY_DEBUG?: boolean }).VMLY_DEBUG === true;
+					if (debug) {
+						console.log(`[engine] ${message}`);
+					}
+				},
+			})) as KernelHandle;
 		},
 		async resolveDistro() {
 			return undefined;

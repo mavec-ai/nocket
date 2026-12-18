@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>vmly in the browser</title>
+		<style>
+			:root {
+				color-scheme: dark;
+				--bg: #0b0d10;
+				--panel: #12161b;
+				--border: #232a33;
+				--text: #e6edf3;
+				--muted: #8b98a5;
+				--accent: #7ee787;
+				--error: #ff7b72;
+			}
+			* {
+				box-sizing: border-box;
+			}
+			body {
+				margin: 0;
+				min-height: 100vh;
+				display: grid;
+				place-items: center;
+				background: var(--bg);
+				color: var(--text);
+				font: 15px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+			}
+			main {
+				width: min(860px, calc(100vw - 32px));
+				background: var(--panel);
+				border: 1px solid var(--border);
+				border-radius: 14px;
+				padding: 24px 26px;
+			}
+			h1 {
+				font-size: 15px;
+				font-weight: 600;
+				letter-spacing: 0.02em;
+				margin: 0 0 4px;
+			}
+			p {
+				color: var(--muted);
+				margin: 0 0 18px;
+				font-size: 13px;
+			}
+			pre {
+				margin: 0;
+				padding: 16px;
+				min-height: 240px;
+				max-height: 60vh;
+				overflow: auto;
+				background: #0d1117;
+				border: 1px solid var(--border);
+				border-radius: 10px;
+				white-space: pre-wrap;
+				word-break: break-word;
+			}
+			.bar {
+				display: flex;
+				gap: 10px;
+				margin-top: 14px;
+			}
+			button {
+				font: inherit;
+				color: var(--bg);
+				background: var(--accent);
+				border: 0;
+				border-radius: 8px;
+				padding: 8px 14px;
+				cursor: pointer;
+			}
+			button:disabled {
+				opacity: 0.45;
+				cursor: default;
+			}
+			.err {
+				color: var(--error);
+			}
+		</style>
+	</head>
+	<body>
+		<main>
+			<h1>vmly · a portable Linux machine in WebAssembly</h1>
+			<p>
+				This page loads <code>@vmly/web</code> from <code>packages/web/dist</code>. Serve the
+				repository root over HTTP and open <code>/examples/web.html</code> in a browser with
+				JSPI (Chrome/Edge 137+, Firefox 153+, Safari 27+).
+			</p>
+			<pre id="out">booting…</pre>
+			<div class="bar">
+				<button id="run" type="button" disabled>Run a command</button>
+				<button id="stop" type="button" disabled>Stop</button>
+			</div>
+		</main>
+		<script type="module">
+			import { isMachineError, Machine } from "../packages/web/dist/index.mjs";
+
+			const out = document.querySelector("#out");
+			const runButton = document.querySelector("#run");
+			const stopButton = document.querySelector("#stop");
+
+			const write = (text, className = "") => {
+				const span = document.createElement("span");
+				span.textContent = text;
+				if (className) span.className = className;
+				out.append(span);
+				out.scrollTop = out.scrollHeight;
+			};
+
+			try {
+				const vm = await Machine.boot();
+				out.textContent = "";
+				write(`vmly ${vm.info.version} · ${vm.info.template} · ${vm.info.memoryMiB} MiB\n`);
+				write("$ uname -a\n");
+				write((await vm.exec("uname -a")).stdout);
+
+				runButton.disabled = false;
+				stopButton.disabled = false;
+
+				runButton.onclick = async () => {
+					runButton.disabled = true;
+					const command = "echo hello from $(uname -m); ls -la /work";
+					write(`\n$ ${command}\n`);
+					try {
+						const result = await vm.exec(command);
+						write(result.stdout);
+						if (result.stderr) write(result.stderr, "err");
+						if (result.exitCode !== 0) write(`[exit ${result.exitCode}]\n`, "err");
+					} catch (error) {
+						write(`${isMachineError(error) ? `${error.code}: ` : ""}${error.message}\n`, "err");
+					}
+					runButton.disabled = false;
+				};
+
+				stopButton.onclick = async () => {
+					runButton.disabled = true;
+					stopButton.disabled = true;
+					await vm.stop();
+					write("\n[machine stopped]\n");
+				};
+			} catch (error) {
+				out.textContent = "";
+				const message = isMachineError(error)
+					? `${error.code}: ${error.message}${error.hint ? `\n${error.hint}` : ""}`
+					: String(error);
+				write(`${message}\n`, "err");
+			}
+		</script>
+	</body>
+</html>

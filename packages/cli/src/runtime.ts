@@ -214,7 +214,14 @@ export function createNodeRuntime(options: NodeRuntimeOptions = {}): Runtime {
 		cacheDir,
 		checkSupport,
 		async createKernel(kernelOptions) {
-			return (await createKernel(kernelOptions)) as KernelHandle;
+			return (await createKernel({
+				...kernelOptions,
+				log: (message: string) => {
+					if (process.env.VMLY_DEBUG === "1") {
+						process.stderr.write(`[engine] ${message}\n`);
+					}
+				},
+			})) as KernelHandle;
 		},
 		defaultNet() {
 			return directBackend();

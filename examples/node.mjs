@@ -1,0 +1,24 @@
+// Run from the repository root after building the packages:
+//   bun run build && node examples/node.mjs
+import { Machine } from "../packages/cli/dist/index.mjs";
+
+const vm = await Machine.boot();
+try {
+	const uname = await vm.exec("uname -a");
+	process.stdout.write(uname.stdout);
+
+	await vm.fs.write("/work/hello.txt", "hello from the host\n");
+	// Host writes reach the guest after the 9p attribute cache window (~1 s).
+	await new Promise((resolve) => setTimeout(resolve, 1200));
+	const cat = await vm.exec("cat /work/hello.txt");
+	console.log(cat.stdout.trim());
+
+	const snap = await vm.snapshot();
+	console.log(`snapshot: ${(snap.bytes.byteLength / 1048576).toFixed(1)} MiB (state: ${vm.state})`);
+
+	await vm.restore(snap);
+	const back = await vm.exec("echo back in the machine");
+	console.log(`${back.stdout.trim()} (state: ${vm.state})`);
+} finally {
+	await vm.stop();
+}

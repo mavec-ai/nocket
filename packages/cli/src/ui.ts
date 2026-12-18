@@ -15,6 +15,7 @@ export interface ColorEnv {
 	env?: NodeJS.ProcessEnv;
 }
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escape sequences start with ESC (U+001B)
 const ANSI_PATTERN = /\u001b\[[0-9;]*[A-Za-z]/g;
 
 export function stripAnsi(text: string): string {

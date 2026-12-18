@@ -104,7 +104,8 @@ console.log((await vm.exec("uname -s")).stdout); // Linux
 await vm.stop();
 ```
 
-Try the persistent Alpine demo (static and Vercel-ready):
+Try the persistent Alpine demo live at <https://nocket-ten.vercel.app/>, or run
+it locally:
 
 ```sh
 bun run build:demo   # builds @nocket/web and the static site in apps/demo/dist

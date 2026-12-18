@@ -31,7 +31,7 @@
 		"test:integration": "NOCKET_TEST_NETWORK=1 node --test --test-concurrency=1 test/integration.test.ts"
 	},
 	"dependencies": {
-		"@nocket/core": "workspace:*",
+		"@nocket/core": "^0.2.0",
 		"unkernel": "0.3.0-261211-8c60aa6"
 	}
 }

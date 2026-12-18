@@ -68,8 +68,27 @@ test("boot() with no options boots @nocket/base with documented defaults", async
 		network: "on",
 		state: "running",
 		transport: "inline",
+		mounts: ["/work"],
+		supports: { storage: true, hostEndpoints: true },
 	});
 	assert.equal(vm.state, "running");
+});
+
+test("info reports configured mounts sorted and runtime supports", async () => {
+	const runtime = new FakeRuntime();
+	const vm = await bootWith(runtime, {
+		mounts: { "/z": { "z.txt": "z" }, "/a": { "a.txt": "a" } },
+	});
+	assert.deepEqual(vm.info.mounts, ["/a", "/work", "/z"]);
+	assert.deepEqual(vm.info.supports, { storage: true, hostEndpoints: true });
+
+	const limited = new FakeRuntime({
+		supports: { storage: false, hostEndpoints: false },
+		distro: undefined,
+	});
+	const limitedVm = await bootWith(limited);
+	assert.deepEqual(limitedVm.info.mounts, ["/work"]);
+	assert.deepEqual(limitedVm.info.supports, { storage: false, hostEndpoints: false });
 });
 
 test("boot() passes custom memoryMiB, cpus and mounts to the kernel", async () => {

@@ -251,6 +251,8 @@ try {
 		network: "off",
 		state: "running",
 		transport: "inline",
+		mounts: ["/work"],
+		supports: { storage: false, hostEndpoints: false },
 	});
 	assert.equal(results.uname.stdout, "Linux\n");
 	assert.equal(results.uname.exitCode, 0);

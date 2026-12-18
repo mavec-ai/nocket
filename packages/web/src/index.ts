@@ -39,6 +39,7 @@ export type {
 	ProgressEvent,
 	ProgressStage,
 	RunOptions,
+	RuntimeSupports,
 	ShellOptions,
 	Snapshot,
 	SpawnOptions,

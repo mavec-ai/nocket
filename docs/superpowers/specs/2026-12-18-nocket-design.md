@@ -178,13 +178,17 @@ await vm.stop(); // graceful poweroff, fallback to stop
 | `signal`     | `AbortSignal`                                                                              | —                    | Cancels boot and distro downloads.                                                                                |
 
 `ProgressEvent.stage`: `"support" | "template" | "download" | "boot" | "ready"`.
+`ExecOptions.maxOutputBytes` caps stdout and stderr (each) — exceeding it kills the
+program and rejects `E_IO`; the engine default is 64 MiB per stream. `Machine.info`
+also reports `mounts` (sorted guest paths) and `supports` (`{ storage, hostEndpoints }`
+from the runtime).
 Unknown boot options and unknown `storage`/template-reference fields are rejected with
 `E_OPTION` — nothing is silently ignored. `info.template` is the canonical label
 (`"@nocket/base"`, `"@nocket/alpine"` or `"custom"`).
 
 **`Machine` members:** `exec`, `spawn`, `shell`, `fs` (`read`, `readText`, `write`,
-`list`), `snapshot`, `restore`, `reset`, `expose`, `stop`, `info` (read-only),
-`state` (`"running" | "stopped"`).
+`list`), `syncMounts`, `snapshot`, `restore`, `reset`, `expose`, `stop`, `info`
+(read-only), `state` (`"running" | "stopped"`).
 
 **Runtime contract (`@nocket/core`):**
 
@@ -318,6 +322,18 @@ bundle (`datadisk` template via `createImageFromKwsparse`). Layout in the Node r
   serialized per machine: concurrent calls run one after another, never racing
   kernels, disks, leases or endpoints.
 
+### 7.5.1 Mount synchronization
+
+Host mounts are served over 9p with fixed guest mount options
+(`cache=readahead,metatimeout=1000`): host changes normally become visible within
+about a second, and there is no engine mount option to shorten that window.
+`syncMounts()` gives callers a deterministic point: it runs
+`echo 3 > /proc/sys/vm/drop_caches || sudo -n sh -c 'echo 3 > /proc/sys/vm/drop_caches'`
+as the guest's default user (root on the base shell; passwordless sudo on Alpine),
+dropping page/dentry/inode caches so new file opens see current host contents.
+Open descriptors and running programs are unaffected. A failed guest command maps
+to `E_UNSUPPORTED` with a hint; a stopped machine maps to `E_OPTION`.
+
 ### 7.6 Network & policy
 
 - `net: "auto"` → Node: `directBackend()` (real sockets, real DNS, UDP, half-close);
@@ -408,7 +424,8 @@ nocket --help | --version
 Flags: `-t, --template <name>`, `--memory <MiB>`, `--cpus <n>`, `--storage <name>`
 (persistent named storage for this invocation), `--workdir <dir>` (mounted at `/work`,
 default: current directory for `nocket` / `nocket run`, symlinks resolved), `--ephemeral`
-(force ephemeral storage), `--no-net`, `--port <guestPort>` (repeatable; interactive
+(force ephemeral storage), `--no-net`, `--allow <host>` / `--deny <host>` (repeatable
+policy rules; combining with `--no-net` is a usage error), `--port <guestPort>` (repeatable; interactive
 shell only), `--json` (`run` only), `-q, --quiet`, `--version`, `--help`. Template
 commands accept only `-q, --quiet`. Unknown flags/arguments → `E_OPTION`-style usage
 error exit 2 with hint.

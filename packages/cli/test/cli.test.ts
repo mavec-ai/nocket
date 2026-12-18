@@ -226,6 +226,21 @@ test("nocket run mounts the working directory at /work", async () => {
 	});
 });
 
+test("nocket run --allow/--deny configure network policy", async () => {
+	await withTempDir(async (cache) => {
+		const env = { NOCKET_CACHE_DIR: cache };
+		const ok = await runCli(
+			["run", "--allow", "example.com", "--deny", "169.254.169.254", "echo policy-ok"],
+			{ env },
+		);
+		assert.equal(ok.code, 0, ok.stderr);
+		assert.equal(ok.stdout, "policy-ok\n");
+		const bad = await runCli(["run", "--allow", "bad host!", "true"], { env });
+		assert.equal(bad.code, 1);
+		assert.match(bad.stderr, /error: invalid policy\.allow pattern/);
+	});
+});
+
 test("nocket run --workdir mounts another folder at /work", async () => {
 	await withTempDir(async (dir) => {
 		await writeFile(join(dir, "hello.txt"), "hello-workdir\n");
@@ -285,6 +300,10 @@ test("usage errors exit 2 with hints", async () => {
 	const conflict = await runCli(["run", "--storage", "work", "--ephemeral", "true"]);
 	assert.equal(conflict.code, 2);
 	assert.match(conflict.stderr, /--storage and --ephemeral/);
+
+	const netConflict = await runCli(["run", "--no-net", "--allow", "example.com", "true"]);
+	assert.equal(netConflict.code, 2);
+	assert.match(netConflict.stderr, /--no-net cannot be combined with --allow or --deny/);
 
 	const badMemory = await runCli(["run", "--memory", "10", "true"]);
 	assert.equal(badMemory.code, 2);

@@ -73,6 +73,13 @@ const MAX_MEMORY_MIB = 65536;
 export const STOP_GRACE_MS = 2000;
 const POWEROFF_COMMAND =
 	"echo poweroff > /run/kw-shutdown 2>/dev/null; sudo -n poweroff >/dev/null 2>&1 || poweroff >/dev/null 2>&1";
+/**
+ * Drop the guest's page/dentry/inode caches (Linux `/proc/sys/vm/drop_caches`).
+ * The base shell is root, so the first write succeeds; distro images run as a
+ * normal user with passwordless sudo, so the sudo fallback writes it.
+ */
+const SYNC_MOUNTS_COMMAND =
+	"echo 3 > /proc/sys/vm/drop_caches || sudo -n sh -c 'echo 3 > /proc/sys/vm/drop_caches'";
 
 type Emit = (stage: ProgressStage, detail?: string) => void;
 
@@ -137,6 +144,8 @@ interface ErrorContext {
 	file?: string;
 	timedOut?: boolean;
 	aborted?: boolean;
+	/** The explicit maxOutputBytes limit, when set, for the ENOBUFS hint. */
+	maxOutputBytes?: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -341,11 +350,16 @@ function mapPtyError(error: PtyError, context: ErrorContext): MachineError {
 			});
 		case "ENOENT":
 			return new MachineError("E_NOT_FOUND", error.message, { cause: error });
-		case "ENOBUFS":
-			return new MachineError("E_IO", "command output exceeded the buffer limit", {
-				hint: "Use spawn() to stream the output instead of exec().",
+		case "ENOBUFS": {
+			const limit =
+				context.maxOutputBytes !== undefined
+					? `${context.maxOutputBytes} bytes`
+					: "64 MiB (the default)";
+			return new MachineError("E_IO", `command output exceeded the limit; the program was killed`, {
+				hint: `stdout or stderr exceeded maxOutputBytes (${limit} each). Raise maxOutputBytes, or use spawn() and truncate the streams yourself.`,
 				cause: error,
 			});
+		}
 		default:
 			return new MachineError(
 				"E_INTERNAL",
@@ -469,7 +483,7 @@ const BOOT_KEYS = new Set([
 	"signal",
 ]);
 const RUN_KEYS = new Set(["cwd", "env", "user"]);
-const EXEC_KEYS = new Set(["cwd", "env", "user", "input", "timeout", "signal"]);
+const EXEC_KEYS = new Set(["cwd", "env", "user", "input", "maxOutputBytes", "timeout", "signal"]);
 const SHELL_KEYS = new Set(["cwd", "env", "user", "cols", "rows", "term"]);
 
 function rejectUnknownKeys(
@@ -649,6 +663,7 @@ interface TextExecOptions {
 	env?: Record<string, string>;
 	user?: string | number;
 	input?: string | Uint8Array;
+	maxBuffer?: number;
 	signal?: AbortSignal;
 }
 
@@ -1013,6 +1028,11 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 				network: ctx.netMode,
 				state: ctx.state,
 				transport,
+				mounts: Object.keys(ctx.kernelMounts).sort(),
+				supports: {
+					storage: runtime.supports.storage,
+					hostEndpoints: runtime.supports.hostEndpoints,
+				},
 			};
 		}
 
@@ -1134,6 +1154,20 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 				}
 				timeout = options.timeout;
 			}
+			let maxOutputBytes: number | undefined;
+			if (options.maxOutputBytes !== undefined) {
+				if (
+					typeof options.maxOutputBytes !== "number" ||
+					!Number.isSafeInteger(options.maxOutputBytes) ||
+					options.maxOutputBytes < 1
+				) {
+					throw optionError(
+						"exec: maxOutputBytes must be a positive integer",
+						"Example: maxOutputBytes: 1048576 (1 MiB per stream).",
+					);
+				}
+				maxOutputBytes = options.maxOutputBytes;
+			}
 			let external: AbortSignal | undefined;
 			if (options.signal !== undefined) {
 				if (!isAbortSignalLike(options.signal)) {
@@ -1152,6 +1186,7 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 					...(run.env !== undefined ? { env: run.env } : {}),
 					...(run.user !== undefined ? { user: run.user } : {}),
 					...(input !== undefined ? { input } : {}),
+					...(maxOutputBytes !== undefined ? { maxBuffer: maxOutputBytes } : {}),
 					...(scope.signal !== undefined ? { signal: scope.signal } : {}),
 				});
 				return result;
@@ -1161,9 +1196,30 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 					file: call.file,
 					timedOut: scope.timedOut(),
 					aborted: isAborted(external),
+					...(maxOutputBytes !== undefined ? { maxOutputBytes } : {}),
 				});
 			} finally {
 				scope.cleanup();
+			}
+		}
+
+		async syncMounts(): Promise<void> {
+			const kernel = this.#requireRunning("sync host mounts");
+			let result: TextExecResult;
+			try {
+				result = await execText(kernel, "sh", ["-c", SYNC_MOUNTS_COMMAND], { cwd: "/" });
+			} catch (error) {
+				throw toMachineError(error, { action: "exec", file: "sh" });
+			}
+			if (result.exitCode !== 0) {
+				const detail = (result.stderr.trim() || result.stdout.trim()).slice(0, 300);
+				throw new MachineError(
+					"E_UNSUPPORTED",
+					`cannot sync host mounts in the guest (exit ${result.exitCode ?? "signal"})${detail.length > 0 ? `: ${detail}` : ""}`,
+					{
+						hint: "syncMounts() needs a guest that can drop file caches: writable /proc/sys/vm/drop_caches as root, or passwordless sudo.",
+					},
+				);
 			}
 		}
 

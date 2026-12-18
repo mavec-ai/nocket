@@ -37,6 +37,8 @@ test("help and version win anywhere before --", () => {
 	assert.ok(HELP_TEXT.includes("@nocket/alpine"));
 	assert.ok(HELP_TEXT.includes("/etc/kw-apk-enable"));
 	assert.ok(HELP_TEXT.includes("sudo apk add"));
+	assert.ok(HELP_TEXT.includes("--allow <host>"));
+	assert.ok(HELP_TEXT.includes("--deny <host>"));
 	assert.ok(HELP_TEXT.includes("Examples:"));
 	assert.equal(HELP_TEXT.includes("python-node"), false);
 	assert.equal(HELP_TEXT.includes("template build"), false);
@@ -120,6 +122,40 @@ test("template list, install and remove resolve official names and aliases", () 
 		name: "@nocket/base",
 		flags: defaults,
 	});
+});
+
+test("network policy flags are repeatable and conflict with --no-net", () => {
+	const run = parseArgs([
+		"run",
+		"--allow",
+		"example.com",
+		"--allow=*.example.org",
+		"--deny",
+		"bad.example",
+		"echo hi",
+	]);
+	assert.equal(run.kind, "run");
+	if (run.kind === "run") {
+		assert.deepEqual(run.flags.allow, ["example.com", "*.example.org"]);
+		assert.deepEqual(run.flags.deny, ["bad.example"]);
+		assert.equal(run.command, "echo hi");
+	}
+	const shell = parseArgs(["shell", "--deny", "169.254.169.254"]);
+	assert.equal(shell.kind, "shell");
+	if (shell.kind === "shell") {
+		assert.deepEqual(shell.flags.deny, ["169.254.169.254"]);
+		assert.equal(shell.flags.allow, undefined);
+	}
+	const conflict = parseError(["run", "--no-net", "--allow", "example.com", "true"]);
+	assert.match(conflict.message, /--no-net cannot be combined with --allow or --deny/);
+	assert.match(conflict.hint ?? "", /filtered network/);
+	assert.match(parseError(["run", "--allow"]).message, /--allow needs a value/);
+	assert.match(parseError(["run", "--allow=", "true"]).message, /--allow needs a value/);
+	assert.match(parseError(["run", "--deny=", "true"]).message, /--deny needs a value/);
+	assert.match(
+		parseError(["template", "list", "--allow", "example.com"]).message,
+		/--allow is not supported for "nocket template list"/,
+	);
 });
 
 test("usage errors: conflicts, missing values and unsupported flags", () => {

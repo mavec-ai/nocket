@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { Machine, MachineError, MemoryFs } from "../src/index.ts";
+import { createNode, Machine, MachineError, MemoryFs, nodeFs } from "../src/index.ts";
 
 // Isolate nocket's cache (persistent storage, distro images) from the user's home.
 const cacheDir = await mkdtemp(join(tmpdir(), "nocket-vm-test-"));
@@ -105,6 +105,8 @@ test("base machine: boot, exec forms, stdin, non-zero exits and error mapping", 
 				network: "on",
 				state: "running",
 				transport: "inline",
+				mounts: ["/work"],
+				supports: { storage: true, hostEndpoints: true },
 			},
 		);
 
@@ -187,6 +189,80 @@ test("base machine: fs over /work and custom mounts, both directions", {
 		assert.match(roundtrip.stdout, /^[0-9a-f]{64}/);
 	} finally {
 		await vm.stop();
+	}
+});
+
+test("base machine: exec maxOutputBytes kills noisy programs on stdout and stderr", {
+	timeout: 30_000,
+}, async () => {
+	const vm = await Machine.boot();
+	try {
+		const small = await vm.exec("echo", ["hello"], { maxOutputBytes: 1024 });
+		assert.equal(small.exitCode, 0);
+		assert.equal(small.stdout, "hello\n");
+		for (const command of ["yes", "yes >&2"]) {
+			const error = await rejectsWith(
+				vm.exec("sh", ["-c", command], { maxOutputBytes: 1024 }),
+				"E_IO",
+				/exceeded the limit/,
+			);
+			assert.match(error.hint ?? "", /1024 bytes/);
+			assert.match(error.hint ?? "", /spawn\(\)/);
+			// The machine survives a killed command.
+			const after = await vm.exec("echo", ["still-alive"]);
+			assert.equal(after.stdout, "still-alive\n");
+		}
+	} finally {
+		await vm.stop();
+	}
+});
+
+test("base machine: syncMounts makes host writes visible to new guest file opens", {
+	timeout: 30_000,
+}, async () => {
+	const host = await mkdtemp(join(tmpdir(), "nocket-sync-host-"));
+	try {
+		await writeFile(join(host, "note.txt"), "first\n");
+		const vm = await Machine.boot({ mounts: { "/work": nodeFs(host) } });
+		try {
+			assert.equal((await vm.exec("cat /work/note.txt")).stdout, "first\n");
+			await writeFile(join(host, "note.txt"), "second\n");
+			await writeFile(join(host, "new.txt"), "fresh\n");
+			await vm.syncMounts();
+			assert.equal((await vm.exec("cat /work/note.txt")).stdout, "second\n");
+			assert.equal((await vm.exec("cat /work/new.txt")).stdout, "fresh\n");
+			await rm(join(host, "new.txt"));
+			await vm.syncMounts();
+			assert.notEqual((await vm.exec("cat /work/new.txt")).exitCode, 0);
+		} finally {
+			await vm.stop();
+		}
+	} finally {
+		await rm(host, { recursive: true, force: true });
+	}
+});
+
+test("createNode({ cacheDir }) creates an isolated runtime cache per instance", {
+	timeout: 30_000,
+}, async () => {
+	const customCache = await mkdtemp(join(tmpdir(), "nocket-node-cache-"));
+	try {
+		const { Machine: AgentMachine } = createNode({ cacheDir: customCache });
+		const vm = await AgentMachine.boot({ storage: { name: "agent-1" } });
+		try {
+			assert.equal(vm.info.storage, "agent-1");
+			assert.equal(vm.info.supports.storage, true);
+			const meta = JSON.parse(
+				await readFile(join(customCache, "storage", "agent-1.json"), "utf8"),
+			) as { name: string };
+			assert.equal(meta.name, "agent-1");
+			const info = await stat(join(customCache, "storage", "agent-1.img"));
+			assert.equal(info.isFile(), true);
+		} finally {
+			await vm.stop();
+		}
+	} finally {
+		await rm(customCache, { recursive: true, force: true });
 	}
 });
 

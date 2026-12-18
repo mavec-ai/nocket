@@ -1,8 +1,8 @@
 /**
  * @nocket/core — the universal nocket API: a portable Linux machine in WebAssembly.
  *
- * Platform packages (`nocket` for Node, `@nocket/web` for browsers) create a
- * `Machine` class bound to their runtime:
+ * Platform packages (`@nocket/node` for Node, `@nocket/web` for browsers) create
+ * a `Machine` class bound to their runtime:
  *
  * ```ts
  * import { createNocket } from "@nocket/core";
@@ -19,7 +19,6 @@ export type {
 	RuntimeEndpointTarget,
 	RuntimeStorage,
 	RuntimeStorageLease,
-	RuntimeSupports,
 	StorageCreate,
 	StorageMetadata,
 } from "./runtime.ts";
@@ -49,6 +48,7 @@ export type {
 	ProgressEvent,
 	ProgressStage,
 	RunOptions,
+	RuntimeSupports,
 	ShellOptions,
 	Snapshot,
 	SpawnOptions,

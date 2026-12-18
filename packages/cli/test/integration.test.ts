@@ -8,12 +8,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { Machine, MachineError, type ProgressEvent } from "@nocket/node";
+import { Machine, MachineError, nodeFs, type ProgressEvent } from "@nocket/node";
 
 const SRC_CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const network = process.env.NOCKET_TEST_NETWORK === "1";
@@ -204,6 +204,35 @@ test(
 			/belongs to @nocket\/alpine, not @nocket\/base/,
 		);
 		assert.match(mismatch.hint ?? "", /Boot with @nocket\/alpine/);
+	},
+);
+
+test(
+	"alpine template: syncMounts refreshes host-mounted files for the default user",
+	opts(120_000),
+	async () => {
+		const host = await mkdtemp(join(tmpdir(), "nocket-alpine-sync-"));
+		try {
+			await writeFile(join(host, "note.txt"), "first\n");
+			const vm = await Machine.boot({
+				template: "@nocket/alpine",
+				mounts: { "/work": nodeFs(host) },
+			});
+			try {
+				const first = await vm.exec("cat /work/note.txt");
+				assert.equal(first.exitCode, 0, first.stderr);
+				assert.equal(first.stdout, "first\n");
+				await writeFile(join(host, "note.txt"), "second\n");
+				await vm.syncMounts();
+				const second = await vm.exec("cat /work/note.txt");
+				assert.equal(second.exitCode, 0, second.stderr);
+				assert.equal(second.stdout, "second\n");
+			} finally {
+				await vm.stop();
+			}
+		} finally {
+			await rm(host, { recursive: true, force: true });
+		}
 	},
 );
 

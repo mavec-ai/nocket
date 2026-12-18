@@ -22,6 +22,8 @@ const info = {
 	network: "on" as const,
 	state: "running" as const,
 	transport: "inline",
+	mounts: ["/work"],
+	supports: { storage: true, hostEndpoints: true },
 };
 
 test("colorEnabled respects TTY and NO_COLOR", () => {

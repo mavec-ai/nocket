@@ -12,8 +12,9 @@ try {
 	process.stdout.write(uname.stdout);
 
 	await vm.fs.write("/work/hello.txt", "hello from the host\n");
-	// Host writes reach the guest after the 9p attribute cache window (~1 s).
-	await new Promise((resolve) => setTimeout(resolve, 1200));
+	// Guest file caches are refreshed explicitly, so the host write is visible
+	// to the next command without waiting for the 9p attribute-cache timeout.
+	await vm.syncMounts();
 	const cat = await vm.exec("cat /work/hello.txt");
 	console.log(cat.stdout.trim());
 

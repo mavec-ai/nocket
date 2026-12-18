@@ -87,6 +87,14 @@ nocket --template alpine --storage work   # interactive shell (Ctrl-] quits)
 npx @nocket/cli run "uname -a"
 ```
 
+For an isolated runtime instance (for example a per-tenant cache directory):
+
+```js
+import { createNode } from "@nocket/node";
+
+const { Machine: TenantMachine } = createNode({ cacheDir: "/var/lib/nocket/tenant-1" });
+```
+
 In a browser (JSPI required: Chrome/Edge 137+, Firefox 153+, Safari 27+):
 
 ```js
@@ -123,29 +131,39 @@ are rejected (`E_OPTION`) — nothing is silently ignored.
 
 ### Machine
 
-| Member                                     | Description                                                                                                                                                                  |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `exec(command, options?)`                  | Runs `sh -lc <command>` with cwd `/work`. Resolves `{ stdout, stderr, exitCode, signal }`; non-zero exits resolve.                                                           |
-| `exec(file, args, options?)`               | Runs a program directly (no shell). A missing binary rejects with `E_NOT_FOUND`.                                                                                             |
-| `spawn(command \| file, [args,] options?)` | Starts a program on pipes; returns `{ pid, stdin, stdout, stderr, exited, kill(), close() }` with Web Streams.                                                               |
-| `shell(options?)`                          | Opens an interactive login shell on a pty; returns `{ pid, output, write(), resize(), kill(), exited }`.                                                                     |
-| `fs.read/readText/write/list`              | Host mounts only (`/work` and custom mounts), never the guest root. Paths are guest-absolute; escapes are `E_PATH`. `write` creates parent directories.                      |
-| `snapshot()`                               | Saves state and **stops** the machine at a consistent point. Returns `{ bytes, fingerprint, memoryMiB, cpus }`. Releases storage leases.                                     |
-| `restore(snapshot \| bytes)`               | Resumes from a snapshot (stops a running machine first; reacquires its storage lease).                                                                                       |
-| `reset()`                                  | Stops and boots again with the original options; host mounts and persistent storage are kept.                                                                                |
-| `expose(port)`                             | Exposes a guest TCP port: on Node a real loopback `url` plus `fetch()`; on web `fetch()` only. Endpoints close on `stop`, `reset`, `restore`.                                |
-| `stop()`                                   | Graceful poweroff, falling back to a hard stop after 2 s. Idempotent; releases storage leases.                                                                               |
-| `info`                                     | `{ name, version, engine, template, memoryMiB, cpus, storage, network, state, transport }`. `template` is the canonical name (`@nocket/base`, `@nocket/alpine` or `custom`). |
-| `state`                                    | `"running"` or `"stopped"` (flips automatically when the guest exits).                                                                                                       |
+| Member                                     | Description                                                                                                                                                                                                                                                       |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exec(command, options?)`                  | Runs `sh -lc <command>` with cwd `/work`. Resolves `{ stdout, stderr, exitCode, signal }`; non-zero exits resolve.                                                                                                                                                |
+| `exec(file, args, options?)`               | Runs a program directly (no shell). A missing binary rejects with `E_NOT_FOUND`.                                                                                                                                                                                  |
+| `spawn(command \| file, [args,] options?)` | Starts a program on pipes; returns `{ pid, stdin, stdout, stderr, exited, kill(), close() }` with Web Streams.                                                                                                                                                    |
+| `shell(options?)`                          | Opens an interactive login shell on a pty; returns `{ pid, output, write(), resize(), kill(), exited }`.                                                                                                                                                          |
+| `fs.read/readText/write/list`              | Host mounts only (`/work` and custom mounts), never the guest root. Paths are guest-absolute; escapes are `E_PATH`. `write` creates parent directories.                                                                                                           |
+| `syncMounts()`                             | Drops guest file caches so host writes to mounted folders are visible to new guest opens immediately (instead of after the 9p cache window). `E_UNSUPPORTED` if the guest cannot drop caches.                                                                     |
+| `snapshot()`                               | Saves state and **stops** the machine at a consistent point. Returns `{ bytes, fingerprint, memoryMiB, cpus }`. Releases storage leases.                                                                                                                          |
+| `restore(snapshot \| bytes)`               | Resumes from a snapshot (stops a running machine first; reacquires its storage lease).                                                                                                                                                                            |
+| `reset()`                                  | Stops and boots again with the original options; host mounts and persistent storage are kept.                                                                                                                                                                     |
+| `expose(port)`                             | Exposes a guest TCP port: on Node a real loopback `url` plus `fetch()`; on web `fetch()` only. Endpoints close on `stop`, `reset`, `restore`.                                                                                                                     |
+| `stop()`                                   | Graceful poweroff, falling back to a hard stop after 2 s. Idempotent; releases storage leases.                                                                                                                                                                    |
+| `info`                                     | `{ name, version, engine, template, memoryMiB, cpus, storage, network, state, transport, mounts, supports }`. `template` is canonical (`@nocket/base`, `@nocket/alpine` or `custom`); `mounts` is sorted guest paths; `supports` is `{ storage, hostEndpoints }`. |
+| `state`                                    | `"running"` or `"stopped"` (flips automatically when the guest exits).                                                                                                                                                                                            |
 
-`exec` options: `{ cwd = "/work", env, user, input, timeout, signal }`.
+`exec` options: `{ cwd = "/work", env, user, input, maxOutputBytes, timeout, signal }`.
 `timeout` kills the command and rejects with `E_TIMEOUT`; `signal` rejects with
-`E_ABORTED` (a pre-aborted signal never starts a guest program). Unknown options
-are rejected (`E_OPTION`).
+`E_ABORTED` (a pre-aborted signal never starts a guest program). stdout and
+stderr are each capped at `maxOutputBytes` (positive integer; default 64 MiB):
+when either stream exceeds it the program is killed and `exec()` rejects with
+`E_IO` — use `spawn()` if you need partial streamed output. Unknown options are
+rejected (`E_OPTION`).
 
 Lifecycle operations (`stop`, `reset`, `restore`, `snapshot`, `expose`) are
 serialized per machine: concurrent calls run one after another and never race
 kernels, disks or endpoints.
+
+## Guides
+
+- [Running untrusted or agent commands in a sandbox](docs/guides/agent-sandbox.md)
+- [Persistence, storage, and snapshots](docs/guides/persistence.md)
+- [Network and egress policy](docs/guides/network-policy.md)
 
 ## Templates
 
@@ -185,7 +203,9 @@ packages stay on disk.
 
 Cache location: `NOCKET_CACHE_DIR`, else `$XDG_CACHE_HOME/nocket`, else
 `~/.cache/nocket`. Distro images live in `<cache>/distros/`; named storages in
-`<cache>/storage/`.
+`<cache>/storage/`. The default `Machine` shares one cache; `createNode({ cacheDir })`
+gives a runtime its own. See [Persistence](docs/guides/persistence.md) for the
+storage layout, resume rules, locking, and backup guidance.
 
 ## Storage
 
@@ -232,8 +252,17 @@ engine bundle. One storage belongs to **one template base**:
 - `reset()` re-boots with the original options (including a storage resumed
   without a template). In-memory and root-overlay changes are gone; host mounts
   and persistent storage are kept (a data disk is storage, not RAM).
+- Snapshots are paused RAM/device state, **not** a backup format: they require
+  the same engine and configuration and do not include storage disks. See
+  [Persistence](docs/guides/persistence.md) for what to back up.
 
 ## Network and policy
+
+> **Security:** on Node, `net: "auto"` (the default) gives the guest real host
+> sockets. Boot with `net: "off"` or `policy: { allow: [...] }` when the guest
+> should not have full egress; see the
+> [network policy guide](docs/guides/network-policy.md) and the
+> [sandbox recipe](docs/guides/agent-sandbox.md).
 
 - `net: "auto"` uses real host sockets on Node (TCP, UDP, real DNS, half-close);
   on the web it means no network (pass a `NetBackend`, e.g. `wispBackend("wss://…")`
@@ -300,8 +329,12 @@ nocket --help | --version
 Flags: `-t, --template <name>` (`@nocket/base` default, `@nocket/alpine`; aliases
 `base`, `alpine`), `--memory <MiB>`, `--cpus <n>`, `--storage <name>`,
 `--ephemeral`, `--workdir <dir>` (mounted at `/work`, default: current
-directory; symlinks are resolved), `--no-net`, `--port <port>` (interactive
-shell, repeatable), `--json`, `-q, --quiet`, `-h, --help`, `-v, --version`.
+directory; symlinks are resolved), `--no-net`, `--allow <host>` / `--deny <host>`
+(repeatable network policy rules; cannot be combined with `--no-net`),
+`--port <port>` (interactive shell, repeatable), `--json`, `-q, --quiet`,
+`-h, --help`, `-v, --version`. On Node the network is on by default; `--allow`
+is a fail-closed allow list and `--deny`-only is not a complete egress
+boundary — see [Network policy](docs/guides/network-policy.md).
 
 - Runs are **ephemeral** unless `--storage <name>` is given. A storage belongs to
   one template base; `--storage <name>` without `--template` resumes the stored
@@ -353,6 +386,8 @@ packages/node   @nocket/node   Node runtime + Node SDK (Node SDK API; runtime he
 packages/cli    @nocket/cli    nocket CLI (args, UI, shell/run/template; depends on @nocket/node)
 packages/web    @nocket/web    browser runtime, self-contained bundle + unkernel.wasm
 examples/                    node.mjs, web.html
+docs/guides/                 sandbox, persistence, network policy recipes
+docs/RELEASING.md            Changesets + npm trusted publishing
 docs/superpowers/            design spec and implementation plan
 ```
 

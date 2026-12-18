@@ -73,6 +73,33 @@ test("exec(file, args, options) passes every option through", async () => {
 	assert.deepEqual(call?.options, { cwd: "/tmp", env: { A: "1" }, user: "root", input });
 });
 
+test("exec passes maxOutputBytes to the engine as maxBuffer", async () => {
+	const { runtime, Machine } = machineWith();
+	const vm = await Machine.boot();
+	const kernel = runtime.kernels[0] as FakeKernel;
+	const result = await vm.exec("sh", ["-c", "cat big"], { maxOutputBytes: 2048 });
+	assert.deepEqual(result, { stdout: "", stderr: "", exitCode: 0, signal: null });
+	assert.deepEqual(kernel.execCalls[0]?.options, { cwd: "/work", maxBuffer: 2048 });
+});
+
+test("exec maps an output-limit kill to E_IO with the limit and spawn() in the hint", async () => {
+	const { runtime, Machine } = machineWith();
+	const vm = await Machine.boot();
+	const kernel = runtime.kernels[0] as FakeKernel;
+	kernel.execHandler = () => {
+		throw new PtyError("ENOBUFS", "output too large");
+	};
+	const error = await rejectsWith(
+		vm.exec("sh", ["-c", "yes"], { maxOutputBytes: 4096 }),
+		"E_IO",
+		/exceeded the limit/,
+	);
+	assert.match(error.hint ?? "", /4096 bytes/);
+	assert.match(error.hint ?? "", /spawn\(\)/);
+	const fallback = await rejectsWith(vm.exec("sh", ["-c", "yes"]), "E_IO", /exceeded the limit/);
+	assert.match(fallback.hint ?? "", /64 MiB/);
+});
+
 test("exec validates commands and options", async () => {
 	const { Machine } = machineWith();
 	const vm = await Machine.boot();
@@ -85,6 +112,29 @@ test("exec validates commands and options", async () => {
 	await rejectsWith(vm.exec("ls", ["-l"], { user: -1 }), "E_OPTION", /user/);
 	await rejectsWith(vm.exec("ls", ["-l"], { user: "" }), "E_OPTION");
 	await rejectsWith(vm.exec("ls", ["-l"], { input: 5 as never }), "E_OPTION", /input/);
+	await rejectsWith(vm.exec("ls", ["-l"], { maxOutputBytes: 0 }), "E_OPTION", /maxOutputBytes/);
+	await rejectsWith(vm.exec("ls", ["-l"], { maxOutputBytes: -5 }), "E_OPTION", /maxOutputBytes/);
+	await rejectsWith(vm.exec("ls", ["-l"], { maxOutputBytes: 1.5 }), "E_OPTION", /maxOutputBytes/);
+	await rejectsWith(
+		vm.exec("ls", ["-l"], { maxOutputBytes: Number.NaN }),
+		"E_OPTION",
+		/maxOutputBytes/,
+	);
+	await rejectsWith(
+		vm.exec("ls", ["-l"], { maxOutputBytes: Number.POSITIVE_INFINITY }),
+		"E_OPTION",
+		/maxOutputBytes/,
+	);
+	await rejectsWith(
+		vm.exec("ls", ["-l"], { maxOutputBytes: Number.MAX_SAFE_INTEGER + 1 }),
+		"E_OPTION",
+		/maxOutputBytes/,
+	);
+	await rejectsWith(
+		vm.exec("ls", ["-l"], { maxOutputBytes: "1024" as never }),
+		"E_OPTION",
+		/maxOutputBytes/,
+	);
 	await rejectsWith(vm.exec("ls", ["-l"], { timeout: 0 }), "E_OPTION", /timeout/);
 	await rejectsWith(vm.exec("ls", ["-l"], { timeout: Number.NaN }), "E_OPTION");
 	await rejectsWith(vm.exec("ls", ["-l"], { signal: {} as never }), "E_OPTION", /AbortSignal/);
@@ -217,6 +267,31 @@ test("exec on a stopped machine fails with E_OPTION, and a guest poweroff flips 
 // ---------------------------------------------------------------------------
 // spawn
 // ---------------------------------------------------------------------------
+
+test("syncMounts() drops guest file caches via sh and maps failures to E_UNSUPPORTED", async () => {
+	const { runtime, Machine } = machineWith();
+	const vm = await Machine.boot();
+	const kernel = runtime.kernels[0] as FakeKernel;
+	await vm.syncMounts();
+	const call = kernel.execCalls[0];
+	assert.equal(call?.file, "sh");
+	assert.deepEqual(call?.args?.slice(0, 1), ["-c"]);
+	assert.match(String(call?.args?.[1]), /\/proc\/sys\/vm\/drop_caches/);
+	assert.deepEqual(call?.options, { cwd: "/" });
+
+	kernel.execHandler = () => ({
+		stdout: "",
+		stderr: "sh: can't create /proc/sys/vm/drop_caches: Permission denied\n",
+		exitCode: 1,
+		signal: null,
+	});
+	const error = await rejectsWith(vm.syncMounts(), "E_UNSUPPORTED", /Permission denied/);
+	assert.match(error.hint ?? "", /drop_caches/);
+	assert.match(error.hint ?? "", /sudo/);
+
+	await vm.stop();
+	await rejectsWith(vm.syncMounts(), "E_OPTION", /machine is stopped/);
+});
 
 test("spawn streams stdout, forwards stdin, kill and maps the exit status", async () => {
 	const { runtime, Machine } = machineWith();

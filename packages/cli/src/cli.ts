@@ -155,6 +155,12 @@ function buildBootOptions(
 		storage: flags.storage !== undefined ? { name: flags.storage } : "ephemeral",
 		net: flags.noNet === true ? "off" : "auto",
 	};
+	if (flags.allow !== undefined || flags.deny !== undefined) {
+		options.policy = {
+			...(flags.allow !== undefined ? { allow: flags.allow } : {}),
+			...(flags.deny !== undefined ? { deny: flags.deny } : {}),
+		};
+	}
 	if (flags.template !== undefined) {
 		options.template = flags.template as TemplateRef;
 	}

@@ -16,6 +16,21 @@ await vm.restore(snap);
 await vm.stop();
 ```
 
+Per-instance runtime options (for example a dedicated cache directory):
+
+```ts
+import { createNode } from "@nocket/node";
+
+const { Machine: TenantMachine } = createNode({ cacheDir: "/var/lib/nocket/tenant-1" });
+```
+
+Useful for sandboxes and long-running agents: `await vm.syncMounts()` makes host
+writes to mounted folders visible to the next command immediately; `exec()`
+accepts `maxOutputBytes` to bound captured stdout/stderr (each stream is killed
+at the limit); `vm.info` reports `mounts`, `supports`, `transport` and the
+pinned engine version. See the repository guide
+[docs/guides/agent-sandbox.md](https://github.com/mavec-ai/nocket/blob/main/docs/guides/agent-sandbox.md).
+
 Requires Node.js >= 24.20 (WebAssembly JSPI). Full Node feature set: real host
 sockets (`net: "auto"`), host folder mounts (`nodeFs`), `@nocket/alpine` download
 and verification, named persistent storage with metadata and locks, snapshots,

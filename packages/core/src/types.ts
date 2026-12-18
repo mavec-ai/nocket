@@ -21,6 +21,14 @@ export type {
 	TemplateUrlRef,
 } from "./templates.ts";
 
+/** Platform capabilities reported by the runtime and exposed in `Machine.info`. */
+export interface RuntimeSupports {
+	/** Persistent data disks (`storage: "persist"` or `storage: { name }`). */
+	readonly storage: boolean;
+	/** Real loopback TCP endpoints for `expose()` (otherwise `fetch()` over vsock only). */
+	readonly hostEndpoints: boolean;
+}
+
 export type ProgressStage = "support" | "template" | "download" | "boot" | "ready";
 
 export interface ProgressEvent {
@@ -66,6 +74,13 @@ export interface RunOptions {
 export interface ExecOptions extends RunOptions {
 	/** Bytes or text passed on stdin, then EOF. */
 	input?: string | Uint8Array;
+	/**
+	 * The most bytes stdout and stderr may hold, each (a positive integer).
+	 * When either stream exceeds it, the guest program is killed with SIGKILL
+	 * and `exec()` rejects with `E_IO`. Default: 64 MiB per stream (the
+	 * engine default). Use `spawn()` to stream and truncate output yourself.
+	 */
+	maxOutputBytes?: number;
 	/** Kill the program after this many milliseconds with `E_TIMEOUT`. */
 	timeout?: number;
 	/** Abort the command (`E_ABORTED`). */
@@ -174,6 +189,10 @@ export interface MachineInfo {
 	readonly state: MachineState;
 	/** Kernel transport: "inline", "messages" or "shared". */
 	readonly transport: string;
+	/** Guest mount paths configured for this machine, sorted (e.g. `["/work"]`). */
+	readonly mounts: readonly string[];
+	/** Capabilities the runtime platform supports (persistent storage, host endpoints). */
+	readonly supports: RuntimeSupports;
 }
 
 /** A booted Linux machine. Create one with `Machine.boot()`. */
@@ -196,6 +215,14 @@ export interface Machine {
 	reset(): Promise<void>;
 	/** Expose a guest TCP port (on Node a real loopback URL; on web `fetch()` only). */
 	expose(port: number): Promise<Endpoint>;
+	/**
+	 * Drop the guest's file caches so host writes to mounted folders (for example
+	 * `/work`) are visible to new file opens/reads immediately instead of after
+	 * the 9p attribute-cache window (~1 s). Runs as the guest's default user with
+	 * a passwordless-sudo fallback; rejects with `E_UNSUPPORTED` if the guest
+	 * cannot drop caches. Open files and running processes are not affected.
+	 */
+	syncMounts(): Promise<void>;
 	/** Graceful poweroff, falling back to an immediate stop after 2 s. Idempotent. */
 	stop(): Promise<void>;
 	readonly info: MachineInfo;

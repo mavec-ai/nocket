@@ -26,7 +26,8 @@ official templates: `@nocket/base` (alias `base`, built in) and `@nocket/alpine`
 
 Named storage (`--storage <name>`) is a persistent data disk owned by one template
 base, with metadata and an exclusive lock; without `--template` it resumes the
-stored template.
+stored template. On Node the guest network is on by default: use `--no-net`, or
+`--allow <host>` / `--deny <host>` (repeatable) to restrict egress.
 
 Full documentation: https://github.com/mavec-ai/nocket
 

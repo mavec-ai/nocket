@@ -13,6 +13,8 @@ export interface GlobalFlags {
 	workdir?: string;
 	ephemeral?: boolean;
 	noNet?: boolean;
+	allow?: string[];
+	deny?: string[];
 	ports: number[];
 	json: boolean;
 	quiet: boolean;
@@ -69,6 +71,8 @@ Options:
       --ephemeral         force ephemeral storage (default)
       --workdir <dir>     host folder mounted at /work (default: current directory)
       --no-net            boot without network access
+      --allow <host>      only allow these hosts (repeatable; implies filtered network)
+      --deny <host>       refuse these hosts (repeatable; wins over --allow)
       --port <port>       expose a guest TCP port on 127.0.0.1 (interactive shell, repeatable)
       --json              print {"stdout","stderr","exitCode","signal"} (nocket run)
   -q, --quiet             hide banner and progress
@@ -79,6 +83,9 @@ Notes:
   The working directory is mounted at /work and commands start there.
   Runs are ephemeral unless --storage <name> is given. A storage belongs to one
   template base; --storage <name> without --template resumes the stored template.
+  On Node the network is ON by default; use --no-net or --allow/--deny to restrict
+  egress. --allow is a fail-closed allow list; deny-only rules are not a complete
+  egress boundary.
   @nocket/alpine is downloaded on first use (or with: nocket template install @nocket/alpine).
 
 Examples:
@@ -95,6 +102,8 @@ interface RawFlags {
 	workdir?: string;
 	ephemeral?: boolean;
 	noNet?: boolean;
+	allow: string[];
+	deny: string[];
 	ports: number[];
 	json: boolean;
 	quiet: boolean;
@@ -177,6 +186,12 @@ function buildFlags(raw: RawFlags): GlobalFlags {
 	if (raw.noNet === true) {
 		flags.noNet = true;
 	}
+	if (raw.allow.length > 0) {
+		flags.allow = raw.allow;
+	}
+	if (raw.deny.length > 0) {
+		flags.deny = raw.deny;
+	}
 	return flags;
 }
 
@@ -189,6 +204,8 @@ function assertOnlyAllowed(raw: RawFlags, allowed: Set<keyof RawFlags>, commandN
 	if (raw.workdir !== undefined) provided.push("workdir");
 	if (raw.ephemeral === true) provided.push("ephemeral");
 	if (raw.noNet === true) provided.push("noNet");
+	if (raw.allow.length > 0) provided.push("allow");
+	if (raw.deny.length > 0) provided.push("deny");
 	if (raw.ports.length > 0) provided.push("ports");
 	if (raw.json) provided.push("json");
 	if (raw.quiet) provided.push("quiet");
@@ -200,6 +217,8 @@ function assertOnlyAllowed(raw: RawFlags, allowed: Set<keyof RawFlags>, commandN
 		workdir: "--workdir",
 		ephemeral: "--ephemeral",
 		noNet: "--no-net",
+		allow: "--allow",
+		deny: "--deny",
 		ports: "--port",
 		json: "--json",
 		quiet: "--quiet",
@@ -221,10 +240,16 @@ function assertNoConflicts(raw: RawFlags): void {
 			"Pick one: --storage <name> keeps changes, --ephemeral discards them.",
 		);
 	}
+	if (raw.noNet === true && (raw.allow.length > 0 || raw.deny.length > 0)) {
+		throw new UsageError(
+			"--no-net cannot be combined with --allow or --deny",
+			"Pick --no-net, or allow/deny rules for a filtered network.",
+		);
+	}
 }
 
 export function parseArgs(argv: string[]): Command {
-	const raw: RawFlags = { ports: [], json: false, quiet: false };
+	const raw: RawFlags = { ports: [], allow: [], deny: [], json: false, quiet: false };
 	const positionals: string[] = [];
 	let flagsEnded = false;
 
@@ -295,6 +320,12 @@ export function parseArgs(argv: string[]): Command {
 				case "--no-net":
 					rejectInline();
 					raw.noNet = true;
+					break;
+				case "--allow":
+					raw.allow.push(nonEmpty(name, takeValue()));
+					break;
+				case "--deny":
+					raw.deny.push(nonEmpty(name, takeValue()));
 					break;
 				case "--json":
 					rejectInline();

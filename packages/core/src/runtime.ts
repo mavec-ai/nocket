@@ -14,14 +14,7 @@ import type {
 	SupportReport,
 } from "unkernel";
 import type { OfficialTemplateName, TemplateBase } from "./templates.ts";
-import type { Endpoint } from "./types.ts";
-
-export interface RuntimeSupports {
-	/** Persistent data disks (storage: "persist" | { name }). */
-	storage: boolean;
-	/** Real loopback TCP endpoints for `expose()` (otherwise fetch over vsock). */
-	hostEndpoints: boolean;
-}
+import type { Endpoint, RuntimeSupports } from "./types.ts";
 
 export interface RuntimeDownloadProgress {
 	loaded?: number;

@@ -1,5 +1,8 @@
 # Nocket browser demo (`@nocket/demo`)
 
+**Live deployment:** <https://nocket-ten.vercel.app/> (Vercel project `nocket`,
+static output `apps/demo/dist`, Range and wasm/JS MIME checks verified).
+
 A static site that boots `@nocket/alpine` in the browser from the same-origin
 `@nocket/web` bundle, keeps a note in IndexedDB storage (`storage: "demo"`)
 across reloads, and shows the typed `E_STORAGE` / `E_TEMPLATE` failures when a
@@ -49,7 +52,16 @@ The repository root has `vercel.json`:
 
 Import `mavec-ai/nocket` in Vercel with the repository root as Root Directory
 (framework preset "Other"); the settings come from `vercel.json`. No server
-functions are used, the site is completely static.
+functions are used, the site is completely static. Alternatively deploy from a
+logged-in CLI without linking the directory:
+
+```sh
+vercel deploy --prod --yes --project nocket --create-if-missing
+```
+
+To deploy automatically on every push, connect the GitHub repository in the
+Vercel project settings (or `vercel git connect`) once the Vercel GitHub App has
+access to `mavec-ai/nocket`.
 
 After deploying, verify the two hosting requirements on the live URL:
 

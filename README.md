@@ -1,5 +1,13 @@
 # Nocket
 
+[![CI](https://github.com/mavec-ai/nocket/actions/workflows/ci.yml/badge.svg)](https://github.com/mavec-ai/nocket/actions/workflows/ci.yml)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+
+[![npm @nocket/node](https://img.shields.io/npm/v/@nocket/node?label=%40nocket%2Fnode)](https://www.npmjs.com/package/@nocket/node)
+[![npm @nocket/cli](https://img.shields.io/npm/v/@nocket/cli?label=%40nocket%2Fcli)](https://www.npmjs.com/package/@nocket/cli)
+[![npm @nocket/web](https://img.shields.io/npm/v/@nocket/web?label=%40nocket%2Fweb)](https://www.npmjs.com/package/@nocket/web)
+[![npm @nocket/core](https://img.shields.io/npm/v/@nocket/core?label=%40nocket%2Fcore)](https://www.npmjs.com/package/@nocket/core)
+
 **A portable Linux machine in WebAssembly — unified, minimalist, extensible.**
 
 Nocket boots a real Linux kernel (compiled to WebAssembly by
@@ -375,7 +383,9 @@ Notes:
   (`channel: "chrome"`) or a Playwright Chromium (`NOCKET_BROWSER_CHANNEL` /
   `CHROME_PATH`).
 - Versioning is lockstep across `@nocket/core`, `@nocket/node`, `@nocket/cli` and
-  `@nocket/web` via Changesets (`bun run changeset`, then `bun run version-packages`).
+  `@nocket/web` via Changesets; releases are published from GitHub Actions with
+  npm trusted publishing (OIDC) and provenance — see
+  [docs/RELEASING.md](./docs/RELEASING.md).
 - `NOCKET_DEBUG=1` prints stack traces in CLI error output and engine log lines
   (on Node to stderr; in browsers set `globalThis.NOCKET_DEBUG = true`).
 

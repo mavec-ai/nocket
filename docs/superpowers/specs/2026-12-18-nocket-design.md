@@ -473,6 +473,10 @@ docs/           superpowers/specs · superpowers/plans
 - Engine fork `mavec-ai/unkernel` (GPL-2.0) is a CI follow-up: the packages pin the
   published `unkernel` package and record it in `THIRD-PARTY.md` + `LICENSE`. `nocket`
   itself is MIT.
+- Releases use Changesets on GitHub Actions (`release.yml`: select mode → version PR
+  → check/build/pack → publish) with npm trusted publishing (OIDC) and provenance;
+  `id-token: write` exists only on the publish job. Setup and operating notes live in
+  `docs/RELEASING.md`.
 
 ## 8. Milestones
 

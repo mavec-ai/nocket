@@ -1,5 +1,8 @@
 # @nocket/node
 
+[![CI](https://github.com/mavec-ai/nocket/actions/workflows/ci.yml/badge.svg)](https://github.com/mavec-ai/nocket/actions/workflows/ci.yml)
+[![npm @nocket/node](https://img.shields.io/npm/v/@nocket/node)](https://www.npmjs.com/package/@nocket/node)
+
 **Nocket for Node.js: a portable Linux machine in WebAssembly — SDK and runtime.**
 
 ```ts

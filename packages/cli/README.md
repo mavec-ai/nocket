@@ -1,5 +1,8 @@
 # @nocket/cli
 
+[![CI](https://github.com/mavec-ai/nocket/actions/workflows/ci.yml/badge.svg)](https://github.com/mavec-ai/nocket/actions/workflows/ci.yml)
+[![npm @nocket/cli](https://img.shields.io/npm/v/@nocket/cli)](https://www.npmjs.com/package/@nocket/cli)
+
 **The Nocket command line: a portable Linux machine in WebAssembly from your terminal.**
 
 ```sh

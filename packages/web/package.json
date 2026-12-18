@@ -2,7 +2,26 @@
 	"name": "@nocket/web",
 	"version": "0.2.0",
 	"description": "Nocket for the browser: boot a portable Linux machine in any JSPI-capable browser",
+	"keywords": [
+		"nocket",
+		"linux",
+		"wasm",
+		"webassembly",
+		"vm",
+		"sandbox",
+		"browser",
+		"sdk"
+	],
 	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/mavec-ai/nocket.git",
+		"directory": "packages/web"
+	},
+	"homepage": "https://github.com/mavec-ai/nocket#readme",
+	"bugs": {
+		"url": "https://github.com/mavec-ai/nocket/issues"
+	},
 	"type": "module",
 	"sideEffects": false,
 	"engines": {

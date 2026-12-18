@@ -22,7 +22,8 @@
 		"format": "biome check --write .",
 		"check": "bun run lint && bun run typecheck && bun run build && bun run test:unit && bun run test:vm",
 		"changeset": "changeset",
-		"version-packages": "changeset version"
+		"version-packages": "changeset version",
+		"release": "changeset publish"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.11",

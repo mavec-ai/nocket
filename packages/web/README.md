@@ -1,5 +1,8 @@
 # @nocket/web
 
+[![CI](https://github.com/mavec-ai/nocket/actions/workflows/ci.yml/badge.svg)](https://github.com/mavec-ai/nocket/actions/workflows/ci.yml)
+[![npm @nocket/web](https://img.shields.io/npm/v/@nocket/web)](https://www.npmjs.com/package/@nocket/web)
+
 **Nocket in the browser: a portable Linux machine in WebAssembly.**
 
 ```html

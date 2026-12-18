@@ -1,5 +1,8 @@
 # @nocket/core
 
+[![CI](https://github.com/mavec-ai/nocket/actions/workflows/ci.yml/badge.svg)](https://github.com/mavec-ai/nocket/actions/workflows/ci.yml)
+[![npm @nocket/core](https://img.shields.io/npm/v/@nocket/core)](https://www.npmjs.com/package/@nocket/core)
+
 The universal Nocket core: a portable Linux machine in WebAssembly.
 
 `@nocket/core` contains the platform-neutral `Machine` implementation, the error

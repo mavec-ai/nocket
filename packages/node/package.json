@@ -12,6 +12,15 @@
 		"sdk"
 	],
 	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/mavec-ai/nocket.git",
+		"directory": "packages/node"
+	},
+	"homepage": "https://github.com/mavec-ai/nocket#readme",
+	"bugs": {
+		"url": "https://github.com/mavec-ai/nocket/issues"
+	},
 	"type": "module",
 	"engines": {
 		"node": ">=24.20"

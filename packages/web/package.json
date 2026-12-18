@@ -20,9 +20,9 @@
 	"scripts": {
 		"build": "tsdown && node scripts/copy-assets.mjs",
 		"typecheck": "tsc --noEmit -p tsconfig.json",
-		"test:unit": "node --test test/*.test.mjs",
+		"test:unit": "node --test test/runtime.test.ts",
 		"test:browser": "node test/browser.test.mjs",
-		"test": "node --test test/*.test.mjs"
+		"test": "node --test test/runtime.test.ts"
 	},
 	"dependencies": {
 		"@vmly/core": "workspace:*",

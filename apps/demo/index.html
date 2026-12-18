@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="color-scheme" content="dark" />
+		<meta
+			name="description"
+			content="Boot @nocket/alpine in the browser and keep files in IndexedDB across reloads."
+		/>
+		<title>Nocket — Linux in a tab, with a memory</title>
+		<link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+		<link rel="stylesheet" href="./styles.css" />
+	</head>
+	<body>
+		<main class="page">
+			<header class="masthead">
+				<div class="identity">
+					<p class="eyebrow">@nocket/web <span aria-hidden="true">/</span> browser demo</p>
+					<h1>Linux in a tab,<br /><em>with a memory.</em></h1>
+					<p class="intro">
+						Boots <code>@nocket/alpine</code> from this origin and keeps its files in IndexedDB.
+						Write a note, reload the page, and it is still there.
+					</p>
+				</div>
+				<div class="status-card" id="status-card" data-state="booting">
+					<span class="status-dot" aria-hidden="true"></span>
+					<div>
+						<p class="status-label">Machine</p>
+						<p
+							class="status-value"
+							id="machine-state"
+							data-state="booting"
+							role="status"
+							aria-live="polite"
+						>
+							Booting…
+						</p>
+					</div>
+				</div>
+			</header>
+
+			<section class="grid" aria-label="Nocket demo">
+				<article class="panel manifest">
+					<div class="panel-head">
+						<h2>Machine</h2>
+						<span class="tag" id="template-tag">@nocket/alpine</span>
+					</div>
+					<dl class="facts">
+						<div><dt>nocket</dt><dd id="fact-version">—</dd></div>
+						<div><dt>engine</dt><dd id="fact-engine">—</dd></div>
+						<div><dt>template</dt><dd id="fact-template">—</dd></div>
+						<div><dt>storage</dt><dd id="fact-storage">demo · IndexedDB</dd></div>
+						<div><dt>memory</dt><dd id="fact-memory">—</dd></div>
+						<div><dt>state</dt><dd id="fact-state">booting</dd></div>
+					</dl>
+					<div class="actions">
+						<button type="button" class="button primary" id="boot-button" disabled>
+							Boot machine
+						</button>
+						<button type="button" class="button" id="stop-button" disabled>Stop machine</button>
+					</div>
+					<p class="note">
+						Stop releases the named storage lock. Boot again to resume the stored
+						<code>@nocket/alpine</code> template without passing a template.
+					</p>
+				</article>
+
+				<article class="panel notebook">
+					<div class="panel-head">
+						<h2>Persistent note</h2>
+						<span class="tag quiet">/home/user/note.txt</span>
+					</div>
+					<p class="copy">
+						Stored on disk inside the named <code>demo</code> storage. Saving runs
+						<code>sync</code>, so the file reaches IndexedDB before the next reload.
+					</p>
+					<form id="note-form" class="note-form">
+						<label class="sr-only" for="note-input">Note text</label>
+						<textarea
+							id="note-input"
+							name="note"
+							rows="4"
+							maxlength="2000"
+							placeholder="Write something for the next session…"
+							disabled
+						></textarea>
+						<div class="actions">
+							<button type="submit" class="button primary" id="save-button" disabled>
+								Save to disk
+							</button>
+							<button type="button" class="button" id="read-button" disabled>Read file</button>
+							<button type="button" class="button" id="reload-button" disabled>
+								Reload page
+							</button>
+						</div>
+					</form>
+					<p class="note-status" id="note-status" data-tone="neutral" role="status" aria-live="polite">
+						Waiting for the machine to boot…
+					</p>
+				</article>
+
+				<article class="panel log-panel">
+					<div class="panel-head">
+						<h2>Session log</h2>
+						<button type="button" class="text-button" id="clear-log-button">Clear</button>
+					</div>
+					<pre class="log" id="log" aria-live="polite"></pre>
+				</article>
+			</section>
+
+			<section class="error-panel" id="error-panel" hidden>
+				<p class="eyebrow">Machine error</p>
+				<p class="error-title" id="error-title"></p>
+				<p class="error-detail" id="error-detail"></p>
+				<button type="button" class="button primary" id="retry-button">Try again</button>
+			</section>
+
+			<footer class="foot">
+				<p>
+					Storage lives on this origin as <code>kwdisk:nocket.demo-v1</code> and its Web Lock is
+					released automatically when this tab closes. There is no network device by default, so
+					<code>apk add</code> would need a NetBackend.
+				</p>
+				<p class="foot-links">
+					<a href="https://github.com/mavec-ai/nocket" rel="noreferrer"
+						>github.com/mavec-ai/nocket</a
+					>
+					· MIT · engine <span id="footer-engine">unkernel</span>
+				</p>
+			</footer>
+		</main>
+		<noscript>
+			<p class="noscript">This demo needs JavaScript and a browser with WebAssembly JSPI.</p>
+		</noscript>
+		<script type="module" src="./app.mjs"></script>
+	</body>
+</html>

@@ -23,11 +23,18 @@
 		},
 		"test:browser": {
 			"dependsOn": ["build"],
-			"cache": false
+			"cache": false,
+			"env": ["NOCKET_BROWSER", "NOCKET_BROWSER_CHANNEL", "CHROME_PATH"]
 		},
 		"test": {
 			"dependsOn": ["build"],
 			"cache": false
+		},
+		"test:demo": {
+			"dependsOn": ["build"],
+			"cache": false,
+			"env": ["NOCKET_BROWSER", "NOCKET_BROWSER_CHANNEL", "CHROME_PATH"]
 		}
-	}
+	},
+	"globalPassThroughEnv": ["HOST", "PORT"]
 }

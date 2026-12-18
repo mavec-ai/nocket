@@ -1,6 +1,7 @@
 // Browser integration test for @nocket/web: static bundle checks plus a real
-// Chrome run of the built machine, persistent storage and the bundled Alpine
-// image. Usage: node test/browser.test.mjs
+// browser run (Chrome/Chromium, Firefox, WebKit) of the built machine,
+// persistent storage and the bundled Alpine image.
+// Usage: node test/browser.test.mjs (NOCKET_BROWSER=all for every engine)
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -8,8 +9,8 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright-core";
 import webPackage from "../package.json" with { type: "json" };
+import { launchBrowser, resolveBrowserTargets } from "./browser-launch.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = join(here, "..", "dist");
@@ -174,42 +175,7 @@ const server = createServer((request, response) => {
 	createReadStream(file).pipe(response);
 });
 
-async function launchBrowser() {
-	const attempts = [];
-	if (process.env.NOCKET_BROWSER_CHANNEL) {
-		attempts.push({ channel: process.env.NOCKET_BROWSER_CHANNEL });
-	}
-	if (process.env.CHROME_PATH) {
-		attempts.push({ executablePath: process.env.CHROME_PATH });
-	}
-	attempts.push({ channel: "chrome" });
-	try {
-		const bundled = chromium.executablePath();
-		if (bundled && existsSync(bundled)) {
-			attempts.push({ executablePath: bundled });
-		}
-	} catch {
-		// playwright-core without an installed browser
-	}
-	let lastError;
-	for (const options of attempts) {
-		try {
-			return await chromium.launch({ headless: true, args: ["--no-sandbox"], ...options });
-		} catch (error) {
-			lastError = error;
-		}
-	}
-	throw new Error(
-		`Could not launch Chrome or a Playwright Chromium. Install Chrome, or run "npx playwright install chromium". Last error: ${lastError}`,
-	);
-}
-
-await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-const port = server.address().port;
-const baseUrl = `http://127.0.0.1:${port}/`;
-const browser = await launchBrowser();
-let failed = false;
-try {
+async function runSuite(browser, target) {
 	const context = await browser.newContext();
 	const page = await context.newPage();
 	const pageErrors = [];
@@ -724,22 +690,40 @@ try {
 	assert.deepEqual(missingAlpine.leftovers, { meta: null, db: false });
 	assert.equal(missingAlpine.recovered, "clean\n");
 
-	assert.deepEqual(pageErrors, [], `browser reported errors: ${pageErrors.join(" | ")}`);
-	console.log(
-		"browser test passed:",
-		JSON.stringify({
-			version: results.info.version,
-			engine: results.info.engine,
-			snapshotBytes: results.snapshot.bytes,
-			storage: storage.resumedRead.stdout.trim(),
-			alpine: alpine.info.template,
-		}),
+	assert.deepEqual(
+		pageErrors,
+		[],
+		`browser reported errors (${target}): ${pageErrors.join(" | ")}`,
 	);
-} catch (error) {
-	failed = true;
-	console.error(error);
+	return {
+		version: results.info.version,
+		engine: results.info.engine,
+		snapshotBytes: results.snapshot.bytes,
+		storage: storage.resumedRead.stdout.trim(),
+		alpine: alpine.info.template,
+	};
+}
+
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const port = server.address().port;
+const baseUrl = `http://127.0.0.1:${port}/`;
+const targets = resolveBrowserTargets();
+let failed = false;
+try {
+	for (const target of targets) {
+		let browser;
+		try {
+			browser = await launchBrowser(target);
+			const summary = await runSuite(browser, target);
+			console.log(`browser test passed (${target}):`, JSON.stringify(summary));
+		} catch (error) {
+			failed = true;
+			console.error(`browser test failed (${target}):`, error);
+		} finally {
+			await browser?.close();
+		}
+	}
 } finally {
-	await browser.close();
 	await new Promise((resolve) => server.close(resolve));
 }
 if (failed) {

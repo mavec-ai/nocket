@@ -8,7 +8,8 @@
 		"node": ">=24.20"
 	},
 	"workspaces": [
-		"packages/*"
+		"packages/*",
+		"apps/*"
 	],
 	"scripts": {
 		"build": "turbo run build",
@@ -23,7 +24,10 @@
 		"check": "bun run lint && bun run typecheck && bun run build && bun run test:unit && bun run test:vm",
 		"changeset": "changeset",
 		"version-packages": "changeset version",
-		"release": "changeset publish"
+		"release": "changeset publish",
+		"build:demo": "turbo run build --filter=@nocket/demo",
+		"demo": "node apps/demo/serve.mjs",
+		"test:demo": "turbo run test:demo"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.11",

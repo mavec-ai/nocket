@@ -126,12 +126,13 @@ Only downward dependencies. `@nocket/core` imports only universal exports and ty
 
 ### 7.1 Packages (dense, not scattered)
 
-| Package         | npm name       | Responsibility                                                                                                                                                              |
-| --------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/core` | `@nocket/core` | Universal `Machine` implementation, error model, official templates, storage & runtime contracts, policy, fs API. Runtime dependency: `unkernel` only.                      |
-| `packages/node` | `@nocket/node` | Node runtime adapter (storage disks/locks, distro cache, host endpoints) + Node SDK entry (`Machine`). Runtime factory and template helpers live at `@nocket/node/runtime`. |
-| `packages/cli`  | `@nocket/cli`  | `nocket` binary (`shell`, `run`, `template`): args, UI, terminal handling. Depends on `@nocket/node`; no runtime/storage/socket logic of its own.                           |
-| `packages/web`  | `@nocket/web`  | Browser runtime adapter, browser entry (IndexedDB storage + Web Locks), self-contained browser bundle + `unkernel.wasm` + `alpine.erofs`.                                   |
+| Package         | npm name                 | Responsibility                                                                                                                                                              |
+| --------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/core` | `@nocket/core`           | Universal `Machine` implementation, error model, official templates, storage & runtime contracts, policy, fs API. Runtime dependency: `unkernel` only.                      |
+| `packages/node` | `@nocket/node`           | Node runtime adapter (storage disks/locks, distro cache, host endpoints) + Node SDK entry (`Machine`). Runtime factory and template helpers live at `@nocket/node/runtime`. |
+| `packages/cli`  | `@nocket/cli`            | `nocket` binary (`shell`, `run`, `template`): args, UI, terminal handling. Depends on `@nocket/node`; no runtime/storage/socket logic of its own.                           |
+| `packages/web`  | `@nocket/web`            | Browser runtime adapter, browser entry (IndexedDB storage + Web Locks), self-contained browser bundle + `unkernel.wasm` + `alpine.erofs`.                                   |
+| `apps/demo`     | `@nocket/demo` (private) | Static Vercel demo of persistent `@nocket/alpine` (built into `apps/demo/dist`), a Range-capable preview server and browser tests.                                          |
 
 Deliberately **not** created: `types`, `utils`, `config`, `templates`, `headless`,
 or per-adapter packages. The CLI is a thin package over the Node SDK because the
@@ -487,6 +488,14 @@ the web runtime with `E_UNSUPPORTED`. The build emits `dist/index.mjs` (with chu
 `unkernel` inlined) plus `dist/unkernel.wasm` and `dist/alpine.erofs` next to it;
 browser usage is one module import from `dist/`.
 
+`apps/demo` is a private static app (plain ESM, no framework or bundler) built by
+copying the demo sources plus `packages/web/dist` into `apps/demo/dist/nocket/`; it
+boots `@nocket/alpine` with `storage: "demo"`, saves and syncs a note, reloads,
+resumes without a template, and shows the typed `E_STORAGE`/`E_TEMPLATE` states.
+The root `vercel.json` builds it with `bun run build:demo` and serves
+`apps/demo/dist`. Because it imports the built `dist/index.mjs` directly, it also
+dogfoods the raw browser bundle (relative assets, MIME types and Range requests).
+
 ### 7.12 Tooling & repository
 
 - Bun workspaces (package manager), Turborepo (task graph + cache), Changesets
@@ -503,9 +512,11 @@ packages/core   @nocket/core    src/ test/
 packages/node   @nocket/node    src/ test/
 packages/cli    @nocket/cli     src/ test/
 packages/web    @nocket/web     src/ test/ scripts/
+apps/demo       @nocket/demo    static Vercel demo: index.html, app.mjs, styles.css, build.mjs, serve.mjs, test/
 distros/        alpine-<engine>.erofs (source image copied into @nocket/web/dist)
-examples/       node.mjs (after build) · web.html
+examples/       node.mjs (after build)
 docs/           superpowers/specs · superpowers/plans
+vercel.json     Vercel config: build:demo + output apps/demo/dist
 .github/workflows/ci.yml
 ```
 
@@ -516,6 +527,11 @@ docs/           superpowers/specs · superpowers/plans
   → check/build/pack → publish) with npm trusted publishing (OIDC) and provenance;
   `id-token: write` exists only on the publish job. Setup and operating notes live in
   `docs/RELEASING.md`.
+- Browser suites default to system Chrome and accept
+  `NOCKET_BROWSER=chrome|chromium|firefox|webkit|all`; CI installs Playwright Firefox
+  and WebKit with dependencies and runs both `test:browser` and `test:demo` with
+  `NOCKET_BROWSER=all` (Chrome, Firefox 162, WebKit 27.2). The demo's static server
+  unit tests run as `@nocket/demo`'s `test:unit` in the normal unit pass.
 
 ## 8. Milestones
 
@@ -555,5 +571,8 @@ docs/           superpowers/specs · superpowers/plans
   coordination beyond Web Locks and backup/export of browser storages are future work.
 - The browser bundle carries `alpine.erofs` (~4 MB), which requires a Range-capable
   static host; servers that ignore `Range` fail Alpine boot with a typed `E_TEMPLATE`
-  hint. `@nocket/base` needs no image.
+  hint. `@nocket/base` needs no image. `apps/demo` is configured for Vercel static
+  hosting (`vercel.json`); after each deployment check `206` + `Content-Range` on
+  `/nocket/alpine.erofs` and the JS/wasm MIME types on the live URL (commands in
+  `apps/demo/README.md`).
 - Native shells are honestly out of current scope.

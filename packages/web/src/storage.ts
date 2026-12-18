@@ -14,11 +14,18 @@ import type {
 	RuntimeStorage,
 	RuntimeStorageLease,
 	StorageCreate,
+	StorageImportOptions,
+	StorageImportResult,
+	StorageInfo,
 	StorageMetadata,
+	StorageRemoveResult,
 	TemplateBase,
 } from "@nocket/core";
 import { MachineError } from "@nocket/core";
 import type { DiskSpec } from "unkernel";
+import enginePackageJson from "unkernel/package.json" with { type: "json" };
+import { IdbStore, isZeroBlock } from "unkernel/web";
+import { buildStorageArchive, readStorageArchive } from "./storage-archive.ts";
 
 const STORAGE_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const BASES: readonly TemplateBase[] = ["base", "alpine", "custom"];
@@ -52,6 +59,17 @@ export interface WebStorageController {
 	commit(pending: PendingWebStorage): Promise<void>;
 	/** Best-effort cleanup of databases created by failed boots. */
 	discard(pending: readonly PendingWebStorage[]): Promise<void>;
+	/** List storages on this origin, including corrupt/orphan/locked entries. */
+	list(): Promise<StorageInfo[]>;
+	/** Delete a stored disk and its metadata (refused while a machine holds it). */
+	remove(name: string): Promise<StorageRemoveResult>;
+	/** Export a stored disk as a `.nocket` archive Blob. */
+	exportArchive(name: string): Promise<Blob>;
+	/** Import a `.nocket` archive (refuses to replace existing storage unless `force`). */
+	importArchive(
+		archive: Blob | ArrayBuffer | Uint8Array,
+		options?: StorageImportOptions,
+	): Promise<StorageImportResult>;
 }
 
 export interface WebStorageRecord {
@@ -79,12 +97,19 @@ function storageError(message: string, hint: string, cause?: unknown): MachineEr
 	});
 }
 
+function errorSummary(error: unknown): string {
+	if (error instanceof Error) {
+		return error.message.length > 0 ? error.message : error.name || String(error);
+	}
+	return String(error);
+}
+
 function wrapStorage(error: unknown, message: string): MachineError {
 	if (error instanceof MachineError) {
 		return error;
 	}
 	return storageError(
-		`${message}: ${error instanceof Error ? error.message : String(error)}`,
+		`${message}: ${errorSummary(error)}`,
 		"Check that the browser allows site storage (IndexedDB and localStorage) for this origin and that saved data is compatible.",
 		error,
 	);
@@ -373,6 +398,55 @@ function deleteDiskDatabase(storeName: string): Promise<void> {
 	});
 }
 
+/** Delete an IndexedDB database and reject when the deletion fails or is blocked. */
+function deleteDiskDatabaseRequired(storeName: string): Promise<void> {
+	let idb: IDBFactory;
+	try {
+		idb = indexedDbOrThrow();
+	} catch (error) {
+		return Promise.reject(error);
+	}
+	return new Promise<void>((resolve, reject) => {
+		let settled = false;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const finish = (error?: unknown): void => {
+			if (settled) {
+				return;
+			}
+			settled = true;
+			if (timer !== undefined) {
+				clearTimeout(timer);
+			}
+			if (error === undefined) {
+				resolve();
+			} else {
+				reject(
+					error instanceof MachineError
+						? error
+						: storageError(
+								`cannot delete IndexedDB ${diskDatabaseName(storeName)}: ${error instanceof Error ? error.message : String(error)}`,
+								"Close other tabs that still use this storage, then try again.",
+								error,
+							),
+				);
+			}
+		};
+		timer = setTimeout(
+			() => finish(new Error("timed out waiting for IndexedDB to delete the database")),
+			5000,
+		);
+		try {
+			const request = idb.deleteDatabase(diskDatabaseName(storeName));
+			request.onsuccess = () => finish();
+			request.onerror = () => finish(request.error ?? new Error("IndexedDB deleteDatabase failed"));
+			request.onblocked = () =>
+				finish(new Error("the database is still open in another connection"));
+		} catch (error) {
+			finish(error);
+		}
+	});
+}
+
 export function createWebStorage(): WebStorageController {
 	const pending = new Map<string, PendingWebStorage>();
 	const heldLocks = new Set<string>();
@@ -611,5 +685,375 @@ export function createWebStorage(): WebStorageController {
 		}
 	};
 
-	return { storage, pendingFor, storageDisks, commit, discard };
+	const lockNameFor = (name: string): string => `nocket:storage:${name}`;
+
+	const isLocked = async (name: string): Promise<boolean> => {
+		if (heldLocks.has(name)) {
+			return true;
+		}
+		const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+		if (locks === undefined || typeof locks.query !== "function") {
+			return false;
+		}
+		try {
+			const snapshot = await locks.query();
+			return (snapshot.held ?? []).some((lock) => lock.name === lockNameFor(name));
+		} catch {
+			return false;
+		}
+	};
+
+	const list = async (): Promise<StorageInfo[]> => {
+		const local = localStorageOrThrow();
+		const idb = indexedDbOrThrow();
+		const names = new Set<string>();
+		let keyCount = 0;
+		try {
+			keyCount = local.length;
+		} catch (error) {
+			throw wrapStorage(error, "cannot read localStorage");
+		}
+		for (let index = 0; index < keyCount; index++) {
+			let key: string | null;
+			try {
+				key = local.key(index);
+			} catch (error) {
+				throw wrapStorage(error, "cannot read localStorage keys");
+			}
+			if (key?.startsWith(STORAGE_PREFIX)) {
+				const candidate = key.slice(STORAGE_PREFIX.length);
+				if (STORAGE_NAME.test(candidate)) {
+					names.add(candidate);
+				}
+			}
+		}
+		if (typeof idb.databases === "function") {
+			try {
+				const databases = await idb.databases();
+				for (const database of databases) {
+					const dbName = database.name ?? "";
+					const match = /^kwdisk:nocket\.([a-z0-9][a-z0-9._-]{0,63})-v1$/i.exec(dbName);
+					if (match?.[1] !== undefined) {
+						names.add(match[1]);
+					}
+				}
+			} catch {
+				// indexedDB.databases() is optional; metadata keys still list storages.
+			}
+		}
+		const results: StorageInfo[] = [];
+		for (const name of [...names].sort((left, right) => left.localeCompare(right))) {
+			const storeName = storeNameFor(name);
+			let record: WebStorageRecord | undefined;
+			let metadataError: MachineError | undefined;
+			try {
+				const raw = local.getItem(recordKey(name));
+				if (raw !== null) {
+					record = parseRecord(name, raw);
+				}
+			} catch (error) {
+				metadataError =
+					error instanceof MachineError
+						? error
+						: wrapStorage(error, `cannot read metadata for storage "${name}"`);
+			}
+			let probe: DiskProbe | undefined;
+			let probeError: MachineError | undefined;
+			try {
+				probe = await probeDataDisk(storeName);
+			} catch (error) {
+				probeError =
+					error instanceof MachineError
+						? error
+						: wrapStorage(error, `cannot inspect storage "${name}"`);
+			}
+			let status: StorageInfo["status"];
+			let detail: string | undefined;
+			if (metadataError !== undefined) {
+				status = "corrupt";
+				detail = metadataError.message;
+			} else if (probeError !== undefined || probe === undefined) {
+				status = "corrupt";
+				detail = probeError?.message ?? "cannot inspect the storage disk";
+			} else if (record === undefined) {
+				if (!probe.exists) {
+					continue;
+				}
+				status = "orphan";
+				detail = `IndexedDB disk has no metadata (${diskDatabaseName(storeName)})`;
+			} else if (!probe.exists) {
+				status = "missing-disk";
+				detail = `metadata has no IndexedDB disk (${diskDatabaseName(storeName)})`;
+			} else if (!probe.valid) {
+				status = "corrupt";
+				detail = `IndexedDB disk data is corrupt (${diskDatabaseName(storeName)})`;
+			} else if (await isLocked(name)) {
+				status = "in-use";
+				detail = "in use by another tab or machine";
+			} else {
+				status = "ready";
+			}
+			results.push({
+				name,
+				status,
+				...(record !== undefined
+					? { base: record.base, template: record.template, createdAt: record.createdAt }
+					: {}),
+				...(detail !== undefined ? { detail } : {}),
+			});
+		}
+		return results;
+	};
+
+	const remove = async (name: string): Promise<StorageRemoveResult> => {
+		validateName(name);
+		const local = localStorageOrThrow();
+		indexedDbOrThrow();
+		const lock = await acquireLock(name);
+		try {
+			const key = recordKey(name);
+			const storeName = storeNameFor(name);
+			let raw: string | null;
+			try {
+				raw = local.getItem(key);
+			} catch (error) {
+				throw wrapStorage(error, `cannot read metadata for storage "${name}"`);
+			}
+			let hasDatabase = false;
+			try {
+				hasDatabase = (await probeDataDisk(storeName)).exists;
+			} catch {
+				// An unreadable/corrupt database still counts as existing and is deleted below.
+				hasDatabase = true;
+			}
+			if (raw === null && !hasDatabase) {
+				throw storageError(
+					`storage "${name}" does not exist`,
+					"Pass a storage name returned by listStorages().",
+				);
+			}
+			const removed: string[] = [];
+			if (hasDatabase) {
+				await deleteDiskDatabaseRequired(storeName);
+				removed.push(diskDatabaseName(storeName));
+			}
+			if (raw !== null) {
+				try {
+					local.removeItem(key);
+				} catch (error) {
+					throw wrapStorage(error, `cannot remove metadata for storage "${name}"`);
+				}
+				removed.push(key);
+			}
+			removed.sort();
+			return { name, removed };
+		} catch (error) {
+			if (error instanceof MachineError) {
+				throw error;
+			}
+			throw wrapStorage(error, `cannot remove storage "${name}"`);
+		} finally {
+			await lock.release();
+		}
+	};
+
+	const exportArchive = async (name: string): Promise<Blob> => {
+		validateName(name);
+		const lock = await acquireLock(name);
+		try {
+			const record = readRecord(name);
+			const storeName = storeNameFor(name);
+			if (record === undefined) {
+				const probe = await probeDataDisk(storeName);
+				if (probe.exists) {
+					throw orphanDiskError(name, storeName);
+				}
+				throw storageError(
+					`storage "${name}" does not exist`,
+					"Pass a storage name returned by listStorages().",
+				);
+			}
+			const probe = await probeDataDisk(storeName);
+			if (!probe.exists) {
+				throw missingDiskError(name, storeName);
+			}
+			if (!probe.valid) {
+				throw corruptDiskError(name, storeName);
+			}
+			const id = `${storeName}-${DISK_VERSION}`;
+			const store = new IdbStore(id);
+			let size: number;
+			const blocks: Array<[number, Uint8Array]> = [];
+			try {
+				const meta = await store.meta();
+				const match =
+					meta.identity !== undefined && !meta.reset
+						? identityPattern(storeName).exec(meta.identity)
+						: null;
+				if (meta.reset || !meta.initialized || meta.identity === undefined || match === null) {
+					throw corruptDiskError(name, storeName);
+				}
+				size = Number(match[1]);
+				let from = 0;
+				const batch = 512;
+				for (;;) {
+					const rows = await store.range(from, batch);
+					if (rows.length === 0) {
+						break;
+					}
+					let last = from - 1;
+					for (const [index, data] of rows) {
+						last = index;
+						if (data.length === 0) {
+							continue;
+						}
+						if (data.length !== 4096) {
+							throw corruptDiskError(name, storeName);
+						}
+						if (isZeroBlock(data)) {
+							continue;
+						}
+						blocks.push([index, data]);
+					}
+					if (last < from) {
+						break;
+					}
+					from = last + 1;
+				}
+			} finally {
+				await store.close().catch(() => undefined);
+			}
+			const built = await buildStorageArchive({
+				name: record.name,
+				base: record.base,
+				template: record.template,
+				createdAt: record.createdAt,
+				engineVersion: enginePackageJson.version,
+				size,
+				blocks,
+			});
+			return built.blob;
+		} catch (error) {
+			if (error instanceof MachineError) {
+				throw error;
+			}
+			throw wrapStorage(error, `cannot export storage "${name}"`);
+		} finally {
+			await lock.release();
+		}
+	};
+
+	const importArchive = async (
+		archive: Blob | ArrayBuffer | Uint8Array,
+		options: StorageImportOptions = {},
+	): Promise<StorageImportResult> => {
+		const parsed = await readStorageArchive(archive);
+		const header = parsed.header;
+		const targetName = options.name ?? header.name;
+		validateName(targetName);
+		const force = options.force === true;
+		const local = localStorageOrThrow();
+		indexedDbOrThrow();
+		const lock = await acquireLock(targetName);
+		try {
+			const storeName = storeNameFor(targetName);
+			const key = recordKey(targetName);
+			let oldRaw: string | null;
+			try {
+				oldRaw = local.getItem(key);
+			} catch (error) {
+				throw wrapStorage(error, `cannot read metadata for storage "${targetName}"`);
+			}
+			const probe = await probeDataDisk(storeName);
+			const existing = oldRaw !== null || probe.exists;
+			if (existing && !force) {
+				throw storageError(
+					`storage "${targetName}" already exists`,
+					'Pass { name: "<other-name>" } to import under a different name, or { force: true } to replace it.',
+				);
+			}
+			const record: WebStorageRecord = {
+				version: RECORD_VERSION,
+				name: targetName,
+				base: header.base,
+				template: header.template,
+				createdAt: header.createdAt,
+			};
+			const id = `${storeName}-${DISK_VERSION}`;
+			let newDbStarted = false;
+			try {
+				if (existing) {
+					if (probe.exists) {
+						await deleteDiskDatabaseRequired(storeName);
+					}
+					if (oldRaw !== null) {
+						try {
+							local.removeItem(key);
+						} catch (error) {
+							throw wrapStorage(error, `cannot remove metadata for storage "${targetName}"`);
+						}
+					}
+				}
+				newDbStarted = true;
+				const store = new IdbStore(id);
+				try {
+					await store.meta();
+					const entries: Array<[number, Uint8Array]> = [];
+					for (const [index, data] of parsed.blocks) {
+						if (isZeroBlock(data)) {
+							continue;
+						}
+						entries.push([index, data]);
+					}
+					entries.sort((left, right) => left[0] - right[0]);
+					await store.seed(entries, `${id} size=${header.disk.size} bs=4096`);
+				} finally {
+					await store.close().catch(() => undefined);
+				}
+				writeRecord(record);
+			} catch (error) {
+				if (newDbStarted) {
+					await deleteDiskDatabaseRequired(storeName).catch(() => undefined);
+				}
+				if (oldRaw !== null) {
+					try {
+						local.setItem(key, oldRaw);
+					} catch {
+						// Best-effort metadata restore.
+					}
+				}
+				throw error;
+			}
+			return {
+				name: targetName,
+				base: header.base,
+				template: header.template,
+				createdAt: header.createdAt,
+				replaced: existing,
+				archiveBytes: parsed.archiveBytes,
+				bodyBytes: parsed.bodyBytes,
+				diskSize: header.disk.size,
+				blocks: header.disk.blocks,
+			};
+		} catch (error) {
+			if (error instanceof MachineError) {
+				throw error;
+			}
+			throw wrapStorage(error, `cannot import storage "${targetName}"`);
+		} finally {
+			await lock.release();
+		}
+	};
+
+	return {
+		storage,
+		pendingFor,
+		storageDisks,
+		commit,
+		discard,
+		list,
+		remove,
+		exportArchive,
+		importArchive,
+	};
 }

@@ -38,6 +38,37 @@ IndexedDB instead; see [Browser storage](#browser-storage-nocketweb) below.
   live on the host and are not copied into storage. Use `syncMounts()` after
   host writes when guest commands must see them immediately.
 
+### Managing and backing up storages (Node)
+
+```sh
+nocket storage list [--json]              # NAME, TEMPLATE, CREATED, USED, STATUS
+nocket storage export <name> [file]       # compact .nocket archive (default <name>.nocket)
+nocket storage import <file> [--name <name>] [--force]
+nocket storage remove <name>
+```
+
+- `list` reports `ready`, `in-use` (with the holding PID), `corrupt`,
+  `missing-disk` and `orphan`. Corrupt/orphan/missing entries can be removed
+  with `nocket storage remove` (it deletes the metadata, disk image and
+  snapshot sidecar `.img.kwsnap`).
+- `export` and `remove` acquire the same exclusive lock as boot, so they are
+  refused with `E_STORAGE` while a machine is running. Stop the machine first.
+- `export` writes a compact portable archive: magic
+  `NOCKET-STORAGE-BACKUP 1`, a JSON header (metadata plus disk size, non-zero
+  block count and SHA-256) and a gzipped engine kwsparse body containing only
+  non-zero 4 KiB blocks. A 4 GiB sparse disk does not become a 4 GiB file.
+- `import` validates the magic, header, SHA-256, gzip data and kwsparse layout
+  before touching any existing files, then installs a sparse image and
+  metadata atomically. It refuses to overwrite an existing storage unless
+  `--force` is passed (`--name` imports under another name); a failed forced
+  import leaves the existing storage intact. All failures are `E_STORAGE`.
+- The same operations are available from `@nocket/node/runtime`:
+  `listStorages()`, `removeStorage(name)`, `exportStorage(name, file)` and
+  `importStorage(file, { name?, force? })`; each accepts `{ cacheDir }`.
+- `.nocket` archives are compatible with `@nocket/web`'s `exportStorage()` and
+  `importStorage()` helpers, so a storage can be moved between a browser and
+  Node.
+
 ```ts
 const vm = await Machine.boot({ template: "@nocket/alpine", storage: { name: "work" } });
 try {
@@ -88,12 +119,12 @@ await vm.restore(snap); // vm.state is "running" again
 
 On Node.js (browser storages are origin-scoped and have no files to back up):
 
-| You want to preserve                            | Back up                                                                                                                                   | Notes                                                                                                                                                                                                    |
-| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| An agent/user workspace machine across restarts | `<cache>/storage/<name>.img` **and** `<cache>/storage/<name>.json`                                                                        | Stop the machine first so the disk is consistent. Keep them together; never copy the lock file. Restoring on another host needs the same engine/template, and named storage resumes the stored template. |
-| Host files visible in the guest                 | The host folder(s) themselves                                                                                                             | Mounts are references, not copies. Back them up with your normal host backup.                                                                                                                            |
-| A paused execution checkpoint                   | Snapshot bytes plus the machine configuration (template, cpus, memory, mount paths, storage name, engine version, `snapshot.fingerprint`) | Restorable only with the same Nocket/engine build and configuration; not a long-term archive and not a substitute for workspace/storage backups.                                                         |
-| Ephemeral throwaway run                         | Nothing                                                                                                                                   | No disk is created; everything is gone at `stop()`.                                                                                                                                                      |
+| You want to preserve                            | Back up                                                                                                                                         | Notes                                                                                                                                                                                                                                                 |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| An agent/user workspace machine across restarts | `nocket storage export <name> <file>.nocket` (recommended), or `<cache>/storage/<name>.img` **and** `<cache>/storage/<name>.json` while stopped | Stop the machine first so the disk is consistent; never copy the lock file. Archives are compact, checksummed and portable to `@nocket/web`. Restoring on another host needs the same engine/template, and named storage resumes the stored template. |
+| Host files visible in the guest                 | The host folder(s) themselves                                                                                                                   | Mounts are references, not copies. Back them up with your normal host backup.                                                                                                                                                                         |
+| A paused execution checkpoint                   | Snapshot bytes plus the machine configuration (template, cpus, memory, mount paths, storage name, engine version, `snapshot.fingerprint`)       | Restorable only with the same Nocket/engine build and configuration; not a long-term archive and not a substitute for workspace/storage backups.                                                                                                      |
+| Ephemeral throwaway run                         | Nothing                                                                                                                                         | No disk is created; everything is gone at `stop()`.                                                                                                                                                                                                   |
 
 A custom distro storage (`template: { url }` or `{ path }`) also needs the
 image itself backed up alongside its storage files.
@@ -119,11 +150,23 @@ match Node:
   (private mode, quota, incompatible data), the boot fails with `E_STORAGE`
   instead of silently falling back to memory.
 - Storage is scoped to the **browser origin** and is not shared across browsers,
-  profiles or devices. Clearing site data deletes it. There is no snapshot or
-  export helper for browser storages yet, and no filesystem path to back up.
+  profiles or devices. Clearing site data deletes it.
+- Browser storage management is exported from `@nocket/web`:
+  `listStorages()` (statuses `ready`, `in-use`, `corrupt`, `missing-disk`,
+  `orphan`), `removeStorage(name)` (deletes the IndexedDB database and metadata;
+  refused while a Web Lock is held), `exportStorage(name)` (returns a `.nocket`
+  archive `Blob`) and `importStorage(archive, { name?, force? })` (accepts
+  `Blob | ArrayBuffer | Uint8Array`). Archives use the same format as the Node
+  CLI, and imports validate and decode the whole archive before touching an
+  existing storage; failed imports remove partial metadata/databases, and
+  `force` replaces only after validation. There is no snapshot helper for
+  browser storages (snapshots are RAM checkpoints of a live machine, not a
+  backup format).
 - Alpine's root overlay lives under `/data/distros/alpine/` on the same storage
   disk, so files written in the guest and packages installed with `apk` (when a
   network backend is configured) persist across page reloads with the same
   storage name.
 - OPFS and dedicated-worker kernels are not used yet; the IndexedDB backend runs
   inline on the page thread and works in all browsers that support Nocket JSPI.
+  See [`docs/research/2026-12-19-browser-worker-opfs.md`](../research/2026-12-19-browser-worker-opfs.md)
+  for the worker/OPFS research plan.

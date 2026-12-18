@@ -22,6 +22,13 @@ https://github.com/pithings/unkernel (release `v0.3.0-261211-8c60aa6`). unkernel
 later patches the engine, the patched source is published in the `mavec-ai` organization
 alongside the release that ships it.
 
+## MCP server dependencies
+
+`@nocket/mcp` uses `@modelcontextprotocol/server` and, for its tests,
+`@modelcontextprotocol/client` (Apache-2.0, https://github.com/modelcontextprotocol/typescript-sdk)
+and `zod` (MIT, https://github.com/colinhacks/zod). They are installed as npm
+dependencies and are not bundled into Nocket's own source.
+
 ## Alpine Linux
 
 Distro images (`alpine.erofs`, downloaded on demand by `fetchDistro("alpine")` on Node)

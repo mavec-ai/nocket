@@ -131,3 +131,42 @@ try {
 
 `stop()` is idempotent and releases the storage lease; `reset()` keeps named
 storage and host mounts while discarding in-memory changes.
+
+## MCP server (`@nocket/mcp`)
+
+For an MCP client (Claude Desktop, Cursor, Codex, any host), `@nocket/mcp`
+wraps the same sandbox defaults in a stdio server: `sandbox_status`,
+`sandbox_boot`, `sandbox_stop`, `sandbox_exec`, `sandbox_read_file` and
+`sandbox_write_file`.
+
+```json
+{
+	"mcpServers": {
+		"nocket": {
+			"command": "npx",
+			"args": ["-y", "@nocket/mcp", "--storage", "work", "--allow", "dl-cdn.alpinelinux.org"]
+		}
+	}
+}
+```
+
+- **Safe defaults:** `@nocket/alpine`, ephemeral storage, network **off**, no
+  host mounts, one lazy machine, serialized tool calls, 2 minute default exec
+  timeout, 1 MiB output cap per stream, 15 minute idle auto-stop, and clean
+  shutdown on stdin EOF/SIGINT/SIGTERM that stops the machine and releases its
+  storage lock.
+- **Human-like guest:** the agent can delete/create files, run scripts, start
+  processes and `sudo apk add` packages inside the guest. Guest deletions can
+  only touch host files through an explicit `--mount <guest>=<host>` (mounts are
+  read-write; mount only what the agent may modify).
+- **Opt-ins:** `--storage <name>` for persistent `/data`, `/home/user` and
+  installed packages (one holder at a time); `--allow`/`--deny`/`--net on` for
+  egress; `--template @nocket/base` for an offline base shell; `--mount` for a
+  host workspace. `nocket template install @nocket/alpine` pre-installs the
+  Alpine image for offline/fast first boot.
+- **Backups:** use `nocket storage export <name>` / `import` (or
+  `list`/`remove`) on the same cache directory (`--cache-dir` or
+  `NOCKET_CACHE_DIR`). See [`persistence.md`](./persistence.md).
+
+See [`packages/mcp/README.md`](../../packages/mcp/README.md) for the tool and
+option reference.

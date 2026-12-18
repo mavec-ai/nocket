@@ -29,6 +29,10 @@ test("web runtime reports its versions, capabilities and built-in alpine image",
 		hostEndpoints: false,
 	});
 	assert.ok(runtime.storage !== undefined);
+	assert.equal(typeof runtime.storageController.list, "function");
+	assert.equal(typeof runtime.storageController.remove, "function");
+	assert.equal(typeof runtime.storageController.exportArchive, "function");
+	assert.equal(typeof runtime.storageController.importArchive, "function");
 	assert.equal(runtime.defaultNet, undefined);
 	assert.equal(runtime.createEndpoint, undefined);
 	assert.equal(runtime.cacheDir, undefined);

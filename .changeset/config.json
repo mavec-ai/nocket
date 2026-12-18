@@ -2,7 +2,15 @@
 	"$schema": "https://unpkg.com/@changesets/config@3.1.1/schema.json",
 	"changelog": "@changesets/cli/changelog",
 	"commit": false,
-	"fixed": [["@nocket/core", "@nocket/node", "@nocket/web", "@nocket/cli"]],
+	"fixed": [
+		[
+			"@nocket/core",
+			"@nocket/node",
+			"@nocket/web",
+			"@nocket/cli",
+			"@nocket/mcp"
+		]
+	],
 	"linked": [],
 	"access": "public",
 	"baseBranch": "main",

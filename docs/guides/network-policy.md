@@ -58,6 +58,11 @@ nocket run --deny telemetry.example.com "…"                  # deny-only rule
 `--allow <host>` and `--deny <host>` are repeatable. They cannot be combined
 with `--no-net` (use one or the other). `--allow` is a fail-closed allow list.
 
+The `@nocket/mcp` server uses the same options with safe defaults: network is
+**off** unless `--net on`, `--allow` or `--deny` is passed (`--allow`/`--deny`
+imply `--net on`; `--net off` cannot be combined with them). For example:
+`npx -y @nocket/mcp --storage work --allow dl-cdn.alpinelinux.org`.
+
 ## Reaching host servers
 
 Guests do not dial host loopback directly. Use `vm.expose(port)` to publish a

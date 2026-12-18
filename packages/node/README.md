@@ -43,6 +43,22 @@ for tooling) are exported from the `@nocket/node/runtime` subpath:
 import { createNodeRuntime, resolveCacheDir } from "@nocket/node/runtime";
 ```
 
+Storage management and backup helpers are exported from the same subpath:
+
+```ts
+import { exportStorage, importStorage, listStorages, removeStorage } from "@nocket/node/runtime";
+
+const entries = await listStorages(); // status: ready | in-use | corrupt | missing-disk | orphan
+await exportStorage("work", "work.nocket"); // compact sparse archive, refused while in use
+await removeStorage("work"); // deletes image, metadata, sidecars; refused while in use
+await importStorage("work.nocket", { name: "restored" }); // { force: true } to replace
+```
+
+Each helper accepts `{ cacheDir }` to use a cache other than `resolveCacheDir()`.
+The `.nocket` archive stores metadata plus a gzipped kwsparse image with a
+SHA-256 checksum; it is compatible with `@nocket/web`'s `exportStorage` and
+`importStorage` helpers.
+
 There are two official templates: `@nocket/base` (alias `base`, built in) and
 `@nocket/alpine` (alias `alpine`, Alpine Linux 3.24 with apk). Install packages
 inside the machine: `/etc/kw-apk-enable` adds the community repository (npm,

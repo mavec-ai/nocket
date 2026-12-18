@@ -82,6 +82,29 @@ and works everywhere.
 - **Network is OFF by default** (`net: "auto"` means no network device on web). Pass a
   `NetBackend` such as `wispBackend("wss://…")` to give the guest network — Alpine's
   `apk add` needs one.
+- **Storage management and backup:** export/import/list/remove named storages
+  with the helpers exported from `@nocket/web`:
+
+  ```js
+  import {
+    listStorages,
+    exportStorage,
+    importStorage,
+    removeStorage,
+  } from "@nocket/web";
+
+  const entries = await listStorages(); // status: ready | in-use | corrupt | missing-disk | orphan
+  const blob = await exportStorage("work"); // portable .nocket archive Blob
+  // Save the Blob (e.g. URL.createObjectURL) and later:
+  await importStorage(blob, { name: "restored" }); // { force: true } to replace
+  await removeStorage("work"); // refused while a machine/lock holds it
+  ```
+
+  Archives use the same `NOCKET-STORAGE-BACKUP 1` format as `nocket storage
+  export/import` on Node (metadata + gzipped kwsparse non-zero blocks +
+  SHA-256), so storages move between the browser and the CLI. Import validates
+  the whole archive before touching an existing storage; failed imports leave
+  no metadata/database behind, and `force` replaces only after validation.
 
 For Node.js, use [`@nocket/node`](https://www.npmjs.com/package/@nocket/node) (SDK)
 or [`@nocket/cli`](https://www.npmjs.com/package/@nocket/cli) (the `nocket` command).

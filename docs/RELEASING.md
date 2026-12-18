@@ -52,7 +52,8 @@ Without this, the version job fails with
 
 ### 2. Trusted publisher for each package (on npmjs.com)
 
-For **each** of `@nocket/core`, `@nocket/node`, `@nocket/cli`, `@nocket/web`:
+For **each** of `@nocket/core`, `@nocket/node`, `@nocket/cli`, `@nocket/web`,
+`@nocket/mcp`:
 
 1. Open the package on npmjs.com → **Settings** → **Trusted publishing** →
    **GitHub Actions**.
@@ -72,6 +73,12 @@ For **each** of `@nocket/core`, `@nocket/node`, `@nocket/cli`, `@nocket/web`:
 > the first automated release, not weeks in advance. If one expires, delete it,
 > create a new one, and release within 2 days.
 
+> **New packages** (for example `@nocket/mcp` on its first release): npm needs
+> the package to exist before a trusted publisher can be configured, or the
+> first publish must be done interactively once with an account token/2FA (then
+> revoke tokens and rely on trusted publishing for later releases). Configure
+> `@nocket/mcp` before merging its first Version Packages PR.
+
 You can configure the same trust relationships from a terminal logged in with
 interactive 2FA (granular tokens with 2FA bypass are not accepted by
 `npm trust`):
@@ -82,6 +89,7 @@ npx npm trust github @nocket/core --file release.yml --repo mavec-ai/nocket --al
 npx npm trust github @nocket/node --file release.yml --repo mavec-ai/nocket --allow-publish -y
 npx npm trust github @nocket/cli  --file release.yml --repo mavec-ai/nocket --allow-publish -y
 npx npm trust github @nocket/web  --file release.yml --repo mavec-ai/nocket --allow-publish -y
+npx npm trust github @nocket/mcp  --file release.yml --repo mavec-ai/nocket --allow-publish -y
 npx npm trust list @nocket/core
 ```
 

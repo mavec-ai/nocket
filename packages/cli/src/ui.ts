@@ -9,6 +9,7 @@ import {
 	type ProgressEvent,
 	type ProgressStage,
 } from "@nocket/node";
+import type { StorageInfo } from "@nocket/node/runtime";
 
 export interface ColorEnv {
 	isTTY?: boolean;
@@ -44,6 +45,7 @@ const bold = (text: string, color: boolean) => paint(1, text, color);
 const dim = (text: string, color: boolean) => paint(2, text, color);
 const red = (text: string, color: boolean) => paint(31, text, color);
 const green = (text: string, color: boolean) => paint(32, text, color);
+const yellow = (text: string, color: boolean) => paint(33, text, color);
 const cyan = (text: string, color: boolean) => paint(36, text, color);
 
 export function formatDuration(ms: number): string {
@@ -148,6 +150,84 @@ export function formatTemplateList(
 		)
 		.join("\n")
 		.concat("\n");
+}
+
+/** Human-readable byte size (1024-based, short). */
+export function formatBytes(bytes: number | undefined): string {
+	if (bytes === undefined) {
+		return "—";
+	}
+	if (bytes < 1024) {
+		return `${bytes} B`;
+	}
+	const units = ["KiB", "MiB", "GiB", "TiB"];
+	let value = bytes / 1024;
+	let unit = 0;
+	while (value >= 1024 && unit < units.length - 1) {
+		value /= 1024;
+		unit++;
+	}
+	const digits = value >= 10 ? 0 : 1;
+	return `${value.toFixed(digits)} ${units[unit] ?? "TiB"}`;
+}
+
+export function formatStorageList(
+	entries: readonly StorageInfo[],
+	options: { color: boolean },
+): string {
+	if (entries.length === 0) {
+		return "no storages\n";
+	}
+	const rawRows = entries.map((entry) => ({
+		entry,
+		name: entry.name,
+		template: entry.template ?? "—",
+		created: entry.createdAt !== undefined ? entry.createdAt.slice(0, 10) : "—",
+		used: formatBytes(entry.allocatedBytes ?? entry.sizeBytes),
+		status:
+			entry.status === "in-use" && entry.pid !== undefined
+				? `in use (pid ${entry.pid})`
+				: entry.status,
+	}));
+	const widths = {
+		name: Math.max("NAME".length, ...rawRows.map((row) => row.name.length)),
+		template: Math.max("TEMPLATE".length, ...rawRows.map((row) => row.template.length)),
+		created: Math.max("CREATED".length, ...rawRows.map((row) => row.created.length)),
+		used: Math.max("USED".length, ...rawRows.map((row) => row.used.length)),
+	};
+	const lines = [
+		[
+			bold("NAME".padEnd(widths.name), options.color),
+			bold("TEMPLATE".padEnd(widths.template), options.color),
+			bold("CREATED".padEnd(widths.created), options.color),
+			bold("USED".padEnd(widths.used), options.color),
+			bold("STATUS", options.color),
+		].join("  "),
+	];
+	for (const row of rawRows) {
+		const styledStatus =
+			row.entry.status === "ready"
+				? green(row.status, options.color)
+				: row.entry.status === "in-use"
+					? yellow(row.status, options.color)
+					: red(row.status, options.color);
+		let line = [
+			cyan(row.name.padEnd(widths.name), options.color),
+			row.template.padEnd(widths.template),
+			row.created.padEnd(widths.created),
+			row.used.padEnd(widths.used),
+			styledStatus,
+		].join("  ");
+		if (
+			row.entry.detail !== undefined &&
+			row.entry.status !== "ready" &&
+			row.entry.status !== "in-use"
+		) {
+			line += `  ${dim(row.entry.detail, options.color)}`;
+		}
+		lines.push(line);
+	}
+	return `${lines.join("\n")}\n`;
 }
 
 export interface ProgressStream {

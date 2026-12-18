@@ -12,7 +12,7 @@ import { BootError } from "unkernel";
 import enginePackageJson from "unkernel/package.json" with { type: "json" };
 import { checkSupport, createKernel } from "unkernel/web";
 import packageJson from "../package.json" with { type: "json" };
-import { createWebStorage } from "./storage.ts";
+import { createWebStorage, type WebStorageController } from "./storage.ts";
 
 /** SHA-256 of the engine release's alpine.erofs (recorded as the distro stamp). */
 export const ALPINE_IMAGE_SHA256 =
@@ -41,7 +41,12 @@ function wrapDistroLoadError(error: unknown): MachineError {
 	});
 }
 
-export function createWebRuntime(): Runtime {
+/** The web Runtime plus direct access to its storage management helpers. */
+export interface WebRuntime extends Runtime {
+	readonly storageController: WebStorageController;
+}
+
+export function createWebRuntime(): WebRuntime {
 	const webStorage = createWebStorage();
 	return {
 		name: "web",
@@ -49,6 +54,7 @@ export function createWebRuntime(): Runtime {
 		engineVersion: enginePackageJson.version,
 		supports: { storage: true, hostEndpoints: false },
 		storage: webStorage.storage,
+		storageController: webStorage,
 		async checkSupport() {
 			return checkSupport();
 		},

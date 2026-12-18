@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-18
 **Status:** Approved (M1 and M2 implemented — 0.2.0)
-**Repo:** `mavec-ai/nocket` · **npm:** `@nocket/node`, `@nocket/cli`, `@nocket/core`, `@nocket/web`
+**Repo:** `mavec-ai/nocket` · **npm:** `@nocket/node`, `@nocket/cli`, `@nocket/core`, `@nocket/web`, `@nocket/mcp`
 
 ## 1. Intent
 
@@ -126,13 +126,14 @@ Only downward dependencies. `@nocket/core` imports only universal exports and ty
 
 ### 7.1 Packages (dense, not scattered)
 
-| Package         | npm name                 | Responsibility                                                                                                                                                              |
-| --------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/core` | `@nocket/core`           | Universal `Machine` implementation, error model, official templates, storage & runtime contracts, policy, fs API. Runtime dependency: `unkernel` only.                      |
-| `packages/node` | `@nocket/node`           | Node runtime adapter (storage disks/locks, distro cache, host endpoints) + Node SDK entry (`Machine`). Runtime factory and template helpers live at `@nocket/node/runtime`. |
-| `packages/cli`  | `@nocket/cli`            | `nocket` binary (`shell`, `run`, `template`): args, UI, terminal handling. Depends on `@nocket/node`; no runtime/storage/socket logic of its own.                           |
-| `packages/web`  | `@nocket/web`            | Browser runtime adapter, browser entry (IndexedDB storage + Web Locks), self-contained browser bundle + `unkernel.wasm` + `alpine.erofs`.                                   |
-| `apps/demo`     | `@nocket/demo` (private) | Static Vercel demo of persistent `@nocket/alpine` (built into `apps/demo/dist`), a Range-capable preview server and browser tests.                                          |
+| Package         | npm name                 | Responsibility                                                                                                                                                               |
+| --------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/core` | `@nocket/core`           | Universal `Machine` implementation, error model, official templates, storage & runtime contracts, policy, fs API. Runtime dependency: `unkernel` only.                       |
+| `packages/node` | `@nocket/node`           | Node runtime adapter (storage disks/locks, distro cache, host endpoints) + Node SDK entry (`Machine`). Runtime factory and template helpers live at `@nocket/node/runtime`.  |
+| `packages/cli`  | `@nocket/cli`            | `nocket` binary (`shell`, `run`, `template`): args, UI, terminal handling. Depends on `@nocket/node`; no runtime/storage/socket logic of its own.                            |
+| `packages/web`  | `@nocket/web`            | Browser runtime adapter, browser entry (IndexedDB storage + Web Locks, storage archive helpers), self-contained browser bundle + `unkernel.wasm` + `alpine.erofs`.           |
+| `packages/mcp`  | `@nocket/mcp`            | Stdio MCP server (`nocket-mcp`): safe-by-default lazy Linux sandbox for AI agents. Depends on `@nocket/node` and the MCP TypeScript SDK v2 (`@modelcontextprotocol/server`). |
+| `apps/demo`     | `@nocket/demo` (private) | Static Vercel demo of persistent `@nocket/alpine` (built into `apps/demo/dist`), a Range-capable preview server and browser tests.                                           |
 
 Deliberately **not** created: `types`, `utils`, `config`, `templates`, `headless`,
 or per-adapter packages. The CLI is a thin package over the Node SDK because the
@@ -316,7 +317,37 @@ bundle (`datadisk` template via `createImageFromKwsparse`). Layout in the Node r
   failed first boots delete the partial database and leave no metadata. Engine
   fallback-to-memory log lines are turned into `E_STORAGE` instead of silently degrading.
   Storage is scoped to the browser origin; no files or lock files exist; OPFS and
-  dedicated-worker kernels are not used yet.
+  dedicated-worker kernels are not used yet (research: `docs/research/2026-12-19-browser-worker-opfs.md`).
+
+#### Storage management and backup
+
+- Core defines the shared archive contract (`storage-archive.ts`,
+  `storage-management.ts`): `NOCKET-STORAGE-BACKUP 1` = magic line + canonical JSON
+  header (`format: "nocket-storage"`, `version: 1`, name/base/template/createdAt/
+  engine, disk `{ format: "kwsparse+gzip", size, blockSize: 4096, blocks, sha256 }`)
+  - gzipped engine kwsparse body containing only non-zero 4 KiB blocks. Header
+    validation rejects malformed/unknown fields, invalid metadata, bad sizes/block
+    counts and non-hex digests with `E_STORAGE`.
+- Node runtime (`@nocket/node/runtime`): `listStorages()` reports `ready`, `in-use`
+  (with pid), `corrupt`, `missing-disk` and `orphan`; `removeStorage(name)` deletes
+  metadata, image and the `.img.kwsnap` snapshot sidecar under the exclusive lock
+  (refused while in use); `exportStorage(name, file)` scans non-zero blocks in two
+  streaming passes, gzips the kwsparse image, hashes the compressed body, writes
+  temps and renames atomically (refused while in use and over its own storage
+  files); `importStorage(file, { name?, force? })` validates header + SHA-256 +
+  kwsparse structure into a temp sparse image, installs atomically, refuses existing
+  storage unless `force`, and restores old files if a forced swap fails. The CLI
+  exposes `nocket storage list|remove|export|import` with `--json`, `--name`,
+  `--force`.
+- Browser (`@nocket/web`): exports `listStorages()`, `removeStorage(name)`,
+  `exportStorage(name)` (returns a `.nocket` archive `Blob`) and
+  `importStorage(archive, { name?, force? })` (accepts Blob/ArrayBuffer/Uint8Array)
+  backed by IndexedDB `IdbStore`, Web Crypto, CompressionStream/DecompressionStream
+  and the same archive format, so archives move between Node and browser. Imports
+  validate/decode the whole archive before replacing anything; failed imports remove
+  partial metadata/DB and restore previous metadata. Browser list includes orphan
+  IndexedDB disks discovered via `indexedDB.databases()` and in-use status from Web
+  Locks (`navigator.locks.query()` + same-tab held set).
 
 ### 7.5 Snapshots, restore, reset, stop
 
@@ -437,6 +468,10 @@ nocket run --json "<command>"       # prints {"stdout","stderr","exitCode","sign
 nocket template list                # official templates + status: built-in / installed / not installed
 nocket template install <name>      # download the alpine image (base: "built in — nothing to install")
 nocket template remove <name>       # remove downloaded template artifacts (base: error)
+nocket storage list [--json]        # named storages + status
+nocket storage remove <name>        # delete a storage (refused while in use)
+nocket storage export <name> [file] # compact .nocket archive (default <name>.nocket)
+nocket storage import <file> [--name <name>] [--force]  # import archive
 nocket --help | --version
 ```
 
@@ -445,9 +480,10 @@ Flags: `-t, --template <name>`, `--memory <MiB>`, `--cpus <n>`, `--storage <name
 default: current directory for `nocket` / `nocket run`, symlinks resolved), `--ephemeral`
 (force ephemeral storage), `--no-net`, `--allow <host>` / `--deny <host>` (repeatable
 policy rules; combining with `--no-net` is a usage error), `--port <guestPort>` (repeatable; interactive
-shell only), `--json` (`run` only), `-q, --quiet`, `--version`, `--help`. Template
-commands accept only `-q, --quiet`. Unknown flags/arguments → `E_OPTION`-style usage
-error exit 2 with hint.
+shell only), `--json` (`run` and `storage` commands), `--name <name>` and `--force`
+(`storage import` only), `-q, --quiet`, `--version`, `--help`. Template commands
+accept only `-q, --quiet`; storage commands are documented in 7.4. Unknown
+flags/arguments → `E_OPTION`-style usage error exit 2 with hint.
 
 - Default storage for the CLI is **ephemeral** (like `npx unkernel`); a one-line banner
   says so and hints `--storage <name>` for persistence.
@@ -512,10 +548,11 @@ packages/core   @nocket/core    src/ test/
 packages/node   @nocket/node    src/ test/
 packages/cli    @nocket/cli     src/ test/
 packages/web    @nocket/web     src/ test/ scripts/
+packages/mcp    @nocket/mcp     src/ test/
 apps/demo       @nocket/demo    static Vercel demo: index.html, app.mjs, styles.css, build.mjs, serve.mjs, test/
 distros/        alpine-<engine>.erofs (source image copied into @nocket/web/dist)
 examples/       node.mjs (after build)
-docs/           superpowers/specs · superpowers/plans
+docs/           superpowers/specs · superpowers/plans · research
 vercel.json     Vercel config: build:demo + output apps/demo/dist
 .github/workflows/ci.yml
 ```
@@ -533,6 +570,33 @@ vercel.json     Vercel config: build:demo + output apps/demo/dist
   `NOCKET_BROWSER=all` (Chrome, Firefox 162, WebKit 27.2). The demo's static server
   unit tests run as `@nocket/demo`'s `test:unit` in the normal unit pass.
 
+### 7.13 MCP server (`@nocket/mcp`)
+
+- Separate workspace package (bin `nocket-mcp`), depending on `@nocket/node`, the
+  MCP TypeScript SDK v2 (`@modelcontextprotocol/server` 2.6.0, stdio transport) and
+  zod v4. No MCP dependency leaks into core/node/web/cli.
+- Safe defaults: `@nocket/alpine`, ephemeral storage, network off, no host mounts,
+  1024 MiB / 1 CPU, 2 min default exec timeout (tool requests up to 10 min), 1 MiB
+  output cap per stream, 15 min idle auto-stop, serialized tool calls. Lazy boot on
+  first machine tool; shutdown on stdin EOF/SIGINT/SIGTERM stops the machine and
+  releases its storage lock.
+- Tools: `sandbox_status` (read-only, does not reset idle timer), `sandbox_boot`,
+  `sandbox_stop`, `sandbox_exec` (`sh -lc`, optional cwd/timeoutMs/maxOutputBytes/
+  stdin; non-zero exit is a normal result with stdout/stderr/exit line; Nocket
+  errors are `isError` tool errors), `sandbox_read_file`/`sandbox_write_file`
+  (UTF-8 text; relative paths resolve against `/work`; paths passed as positional
+  args and content via stdin so shell metacharacters stay literal; output bounded
+  by maxOutputBytes; write creates parents).
+- Opt-in flags: `--template`, `--storage`, `--memory`, `--cpus`, `--net off|on`,
+  `--allow`/`--deny` (imply `--net on`; `--net off` conflicts), `--mount
+  <guest=host>` (read-write host directory; validated at boot), `--cache-dir`,
+  `--idle-timeout`, `--exec-timeout`, `--max-exec-timeout`, `--max-output-bytes`.
+- Tests use `@modelcontextprotocol/client` over real stdio against real Nocket
+  machines: tool listing, status, exec/stdin/delete/scripts, write/read bounds,
+  timeout/output errors, host mount visibility, persistent storage + lock
+  conflicts + cleanup, idle timeout, offline Alpine boot from a seeded cache, CLI
+  help/version/usage errors.
+
 ## 8. Milestones
 
 - **M0 — Engine pin:** pin `unkernel@0.3.0-261211-8c60aa6`, record license/source offer.
@@ -544,11 +608,15 @@ vercel.json     Vercel config: build:demo + output apps/demo/dist
   `run`; signal-safe interactive shell; policy SNI/Host binding; managed net backend
   facade; fresh review fixes; packages split into `@nocket/node` (Node SDK + runtime)
   and `@nocket/cli`, published on npm alongside `@nocket/core` and `@nocket/web`.
+- **0.4.0 — Agent sandbox & storage lifecycle:** `@nocket/mcp` stdio MCP server;
+  storage list/remove/export/import with `.nocket` archives in Node CLI/SDK and
+  `@nocket/web`; browser worker/OPFS research doc.
 - **M2 next — Browser parity & Android:** IndexedDB persistent storage (Web Locks,
-  metadata) and bundled same-origin Alpine image in `@nocket/web` are implemented;
-  remaining: OPFS/dedicated-worker kernel host, Kotlin library, headless WebView host
-  with COOP/COEP, native socket `NetBackend` over a socket bridge, lifecycle
-  snapshot/resume.
+  metadata), storage backups and bundled same-origin Alpine image in `@nocket/web`
+  are implemented; remaining: worker-hosted kernel + OPFS storage (see
+  `docs/research/2026-12-19-browser-worker-opfs.md`), Kotlin library, headless
+  WebView host with COOP/COEP, native socket `NetBackend` over a socket bridge,
+  lifecycle snapshot/resume.
 - **M3 — iOS:** Swift Package (`WKWebView`, `WKURLSchemeHandler`, `Network.framework`
   backend).
 - **M4 — Extensions & wrappers:** community templates under `@user/*`, plugin API,
@@ -575,4 +643,9 @@ vercel.json     Vercel config: build:demo + output apps/demo/dist
   hosting (`vercel.json`); after each deployment check `206` + `Content-Range` on
   `/nocket/alpine.erofs` and the JS/wasm MIME types on the live URL (commands in
   `apps/demo/README.md`).
+- `@nocket/mcp` is a new npm package: its trusted publisher must be configured
+  on npm before the first automated publish (like the other packages).
+- Worker-hosted kernels and OPFS storage are the next browser milestone; until
+  then browser storage is IndexedDB-inline and storage archives are the supported
+  backup path (`docs/research/2026-12-19-browser-worker-opfs.md`).
 - Native shells are honestly out of current scope.

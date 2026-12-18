@@ -1,0 +1,29 @@
+{
+	"name": "@vmly/core",
+	"version": "0.1.0",
+	"description": "vmly core: universal Machine API for portable Linux machines in WebAssembly",
+	"license": "MIT",
+	"type": "module",
+	"sideEffects": false,
+	"engines": {
+		"node": ">=24.20"
+	},
+	"files": [
+		"dist"
+	],
+	"exports": {
+		".": {
+			"types": "./dist/index.d.mts",
+			"default": "./dist/index.mjs"
+		}
+	},
+	"scripts": {
+		"build": "tsdown",
+		"typecheck": "tsc --noEmit -p tsconfig.json",
+		"test": "node --test test/*.test.ts",
+		"test:unit": "node --test test/*.test.ts"
+	},
+	"dependencies": {
+		"unkernel": "0.3.0-261211-8c60aa6"
+	}
+}

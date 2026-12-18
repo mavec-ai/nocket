@@ -1,0 +1,34 @@
+{
+	"name": "vmly",
+	"version": "0.1.0",
+	"description": "vmly: a portable Linux machine in WebAssembly — CLI and Node SDK",
+	"license": "MIT",
+	"type": "module",
+	"engines": {
+		"node": ">=24.20"
+	},
+	"bin": {
+		"vmly": "./dist/cli.mjs"
+	},
+	"files": [
+		"dist"
+	],
+	"exports": {
+		".": {
+			"types": "./dist/index.d.mts",
+			"default": "./dist/index.mjs"
+		}
+	},
+	"scripts": {
+		"build": "tsdown",
+		"typecheck": "tsc --noEmit -p tsconfig.json",
+		"test": "node --test test/*.test.ts",
+		"test:unit": "node --test test/args.test.ts test/ui.test.ts",
+		"test:vm": "node --test test/vm.test.ts",
+		"test:integration": "VMLY_TEST_NETWORK=1 node --test test/integration.test.ts"
+	},
+	"dependencies": {
+		"@vmly/core": "workspace:*",
+		"unkernel": "0.3.0-261211-8c60aa6"
+	}
+}

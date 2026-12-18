@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.turbo/
+.superpowers/
+*.log
+.DS_Store
+*.tsbuildinfo
+coverage/
+.vmly-test/

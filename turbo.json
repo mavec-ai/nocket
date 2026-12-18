@@ -1,0 +1,33 @@
+{
+	"$schema": "https://turborepo.com/schema.json",
+	"ui": "stream",
+	"tasks": {
+		"build": {
+			"dependsOn": ["^build"],
+			"outputs": ["dist/**"]
+		},
+		"typecheck": {
+			"dependsOn": ["^build"]
+		},
+		"test:unit": {
+			"dependsOn": ["^build"],
+			"cache": false
+		},
+		"test:vm": {
+			"dependsOn": ["build"],
+			"cache": false
+		},
+		"test:integration": {
+			"dependsOn": ["build"],
+			"cache": false
+		},
+		"test:browser": {
+			"dependsOn": ["build"],
+			"cache": false
+		},
+		"test": {
+			"dependsOn": ["build"],
+			"cache": false
+		}
+	}
+}

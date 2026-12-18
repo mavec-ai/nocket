@@ -1,6 +1,6 @@
 {
 	"name": "@nocket/web",
-	"version": "0.4.0",
+	"version": "0.5.0",
 	"description": "Nocket for the browser: boot a portable Linux machine in any JSPI-capable browser",
 	"keywords": [
 		"nocket",
@@ -46,7 +46,7 @@
 		"test": "node --test test/runtime.test.ts"
 	},
 	"dependencies": {
-		"@nocket/core": "^0.4.0",
+		"@nocket/core": "^0.5.0",
 		"unkernel": "0.3.0-261211-8c60aa6"
 	}
 }

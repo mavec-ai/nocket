@@ -1,5 +1,16 @@
 # @nocket/mcp
 
+## 0.5.0
+
+### Minor Changes
+
+- aceb44e: `@nocket/web`: run kernels in a dedicated Web Worker by default (`transport: "auto"`) with an inline page-thread fallback when blob workers are blocked by CSP or unavailable. Add `createWebNocket({ transport })` for explicit `"worker"`/`"inline"` selection, reject explicit worker failures with actionable CSP/inline hints, keep IndexedDB storage and `.nocket` archives page-managed and compatible with Node, run custom `NetBackend`/policy closures inline, and document/test CSP `worker-src blob:` plus optional COOP/COEP shared transport and multi-CPU support in Chrome, Firefox and WebKit. OPFS storage remains Phase C (not in this release).
+
+### Patch Changes
+
+- Updated dependencies [aceb44e]
+  - @nocket/node@0.5.0
+
 ## 0.4.0
 
 ### Minor Changes

@@ -20,12 +20,20 @@ import type {
 	Terminal,
 } from "@nocket/node";
 import { Machine, MachineError, nodeFs, OFFICIAL_TEMPLATES } from "@nocket/node";
-import { createNodeRuntime } from "@nocket/node/runtime";
+import {
+	createNodeRuntime,
+	exportStorage,
+	importStorage,
+	listStorages,
+	removeStorage,
+} from "@nocket/node/runtime";
 import packageJson from "../package.json" with { type: "json" };
 import { type GlobalFlags, HELP_TEXT, parseArgs, UsageError } from "./args.ts";
 import {
 	colorEnabled,
+	formatBytes,
 	formatJsonResult,
+	formatStorageList,
 	formatTemplateList,
 	ProgressPrinter,
 	renderError,
@@ -548,6 +556,68 @@ export async function main(argv: string[], overrides: Partial<CliStreams> = {}):
 			const removed = await runtime.removeTemplate(command.name);
 			streams.stdout.write(
 				removed ? `removed ${command.name}\n` : `${command.name} is not installed\n`,
+			);
+			return 0;
+		} catch (error) {
+			streams.stderr.write(renderError(error, { color: colorErr, debug: streams.debug }));
+			return exitCodeFor(error);
+		}
+	}
+
+	if (command.kind === "storage-list") {
+		try {
+			const entries = await listStorages();
+			streams.stdout.write(
+				command.flags.json
+					? `${JSON.stringify(entries)}\n`
+					: formatStorageList(entries, { color: colorOut }),
+			);
+			return 0;
+		} catch (error) {
+			streams.stderr.write(renderError(error, { color: colorErr, debug: streams.debug }));
+			return exitCodeFor(error);
+		}
+	}
+	if (command.kind === "storage-remove") {
+		try {
+			const result = await removeStorage(command.name);
+			streams.stdout.write(
+				command.flags.json
+					? `${JSON.stringify(result)}\n`
+					: `removed storage "${result.name}" (${result.removed.join(", ")})\n`,
+			);
+			return 0;
+		} catch (error) {
+			streams.stderr.write(renderError(error, { color: colorErr, debug: streams.debug }));
+			return exitCodeFor(error);
+		}
+	}
+	if (command.kind === "storage-export") {
+		try {
+			const output = resolve(streams.cwd, command.output ?? `${command.name}.nocket`);
+			const result = await exportStorage(command.name, output);
+			streams.stdout.write(
+				command.flags.json
+					? `${JSON.stringify(result)}\n`
+					: `exported storage "${result.name}" to ${result.path} (${formatBytes(result.bytes)}, ${result.blocks} blocks, sha256 ${result.sha256})\n`,
+			);
+			return 0;
+		} catch (error) {
+			streams.stderr.write(renderError(error, { color: colorErr, debug: streams.debug }));
+			return exitCodeFor(error);
+		}
+	}
+	if (command.kind === "storage-import") {
+		try {
+			const source = resolve(streams.cwd, command.file);
+			const result = await importStorage(source, {
+				...(command.name !== undefined ? { name: command.name } : {}),
+				...(command.force ? { force: true } : {}),
+			});
+			streams.stdout.write(
+				command.flags.json
+					? `${JSON.stringify(result)}\n`
+					: `${result.replaced ? "replaced" : "imported"} storage "${result.name}" from ${source} (${result.template}, ${result.blocks} blocks)\n`,
 			);
 			return 0;
 		} catch (error) {

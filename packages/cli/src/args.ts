@@ -27,7 +27,17 @@ export type Command =
 	| { kind: "run"; command: string; flags: GlobalFlags }
 	| { kind: "template-list"; flags: GlobalFlags }
 	| { kind: "template-install"; name: OfficialTemplateName; flags: GlobalFlags }
-	| { kind: "template-remove"; name: OfficialTemplateName; flags: GlobalFlags };
+	| { kind: "template-remove"; name: OfficialTemplateName; flags: GlobalFlags }
+	| { kind: "storage-list"; flags: GlobalFlags }
+	| { kind: "storage-remove"; name: string; flags: GlobalFlags }
+	| { kind: "storage-export"; name: string; output?: string; flags: GlobalFlags }
+	| {
+			kind: "storage-import";
+			file: string;
+			name?: string;
+			force: boolean;
+			flags: GlobalFlags;
+	  };
 
 export class UsageError extends Error {
 	readonly hint: string | undefined;
@@ -54,6 +64,11 @@ Usage:
   nocket template list                   list official templates and install status
   nocket template install <name>         download what a template needs (the alpine image)
   nocket template remove <name>          remove downloaded template artifacts
+  nocket storage list [--json]           list named storages and their status
+  nocket storage remove <name>           delete a named storage (refused while in use)
+  nocket storage export <name> [file]    export a storage to a .nocket archive (default <name>.nocket)
+  nocket storage import <file> [--name <name>] [--force]
+                                         import a storage archive (refuses existing unless --force)
   nocket --help | --version
 
 Templates:
@@ -74,7 +89,9 @@ Options:
       --allow <host>      only allow these hosts (repeatable; implies filtered network)
       --deny <host>       refuse these hosts (repeatable; wins over --allow)
       --port <port>       expose a guest TCP port on 127.0.0.1 (interactive shell, repeatable)
-      --json              print {"stdout","stderr","exitCode","signal"} (nocket run)
+      --json              machine-readable output (nocket run and nocket storage commands)
+      --name <name>       target storage name for "nocket storage import"
+      --force             replace an existing storage with "nocket storage import"
   -q, --quiet             hide banner and progress
   -h, --help              show this help
   -v, --version           print the version
@@ -92,6 +109,9 @@ Examples:
   nocket run "uname -a"
   nocket run --template @nocket/alpine "cat /etc/os-release | head -1"
   nocket template install @nocket/alpine && nocket --template alpine --storage work
+  nocket storage list
+  nocket storage export work work.nocket
+  nocket storage import work.nocket --name restored
 `;
 
 interface RawFlags {
@@ -107,6 +127,8 @@ interface RawFlags {
 	ports: number[];
 	json: boolean;
 	quiet: boolean;
+	name?: string;
+	force?: boolean;
 }
 
 function nonEmpty(flag: string, value: string): string {
@@ -154,6 +176,16 @@ function parseStorage(raw: string): string {
 		throw new UsageError(
 			`--storage must be 1–64 letters, digits, dot, underscore or hyphen (got ${JSON.stringify(raw)})`,
 			"Example: --storage work",
+		);
+	}
+	return raw;
+}
+
+function parseStorageName(raw: string, usage: string): string {
+	if (!STORAGE_NAME.test(raw)) {
+		throw new UsageError(
+			`invalid storage name: ${JSON.stringify(raw)}`,
+			`Use 1–64 letters, digits, dot, underscore or hyphen. ${usage}`,
 		);
 	}
 	return raw;
@@ -209,6 +241,8 @@ function assertOnlyAllowed(raw: RawFlags, allowed: Set<keyof RawFlags>, commandN
 	if (raw.ports.length > 0) provided.push("ports");
 	if (raw.json) provided.push("json");
 	if (raw.quiet) provided.push("quiet");
+	if (raw.name !== undefined) provided.push("name");
+	if (raw.force === true) provided.push("force");
 	const flagName: Record<keyof RawFlags, string> = {
 		template: "--template",
 		memory: "--memory",
@@ -222,6 +256,8 @@ function assertOnlyAllowed(raw: RawFlags, allowed: Set<keyof RawFlags>, commandN
 		ports: "--port",
 		json: "--json",
 		quiet: "--quiet",
+		name: "--name",
+		force: "--force",
 	};
 	for (const key of provided) {
 		if (!allowed.has(key)) {
@@ -244,6 +280,18 @@ function assertNoConflicts(raw: RawFlags): void {
 		throw new UsageError(
 			"--no-net cannot be combined with --allow or --deny",
 			"Pick --no-net, or allow/deny rules for a filtered network.",
+		);
+	}
+	if (raw.name !== undefined) {
+		throw new UsageError(
+			'--name only works with "nocket storage import"',
+			"Use: nocket storage import <file> --name <name>",
+		);
+	}
+	if (raw.force === true) {
+		throw new UsageError(
+			'--force only works with "nocket storage import"',
+			"Use: nocket storage import <file> --force",
 		);
 	}
 }
@@ -334,6 +382,13 @@ export function parseArgs(argv: string[]): Command {
 				case "--quiet":
 					rejectInline();
 					raw.quiet = true;
+					break;
+				case "--name":
+					raw.name = nonEmpty(name, takeValue());
+					break;
+				case "--force":
+					rejectInline();
+					raw.force = true;
 					break;
 				default:
 					throw new UsageError(`unknown option: ${name}`, "Run 'nocket --help' to list options.");
@@ -436,8 +491,101 @@ export function parseArgs(argv: string[]): Command {
 		);
 	}
 
+	if (first === "storage") {
+		const action = positionals[1];
+		const usage =
+			"Usage: nocket storage list | remove <name> | export <name> [file] | import <file> [--name <name>] [--force]";
+		if (action === "list") {
+			if (positionals.length > 2) {
+				throw new UsageError(
+					`unexpected argument: ${positionals[2]}`,
+					"Usage: nocket storage list",
+				);
+			}
+			assertOnlyAllowed(raw, new Set(["json", "quiet"]), '"nocket storage list"');
+			return { kind: "storage-list", flags: buildFlags(raw) };
+		}
+		if (action === "remove") {
+			const rawName = positionals[2];
+			if (rawName === undefined) {
+				throw new UsageError("missing storage name", "Usage: nocket storage remove <name>");
+			}
+			const name = parseStorageName(rawName, "Usage: nocket storage remove <name>");
+			if (positionals.length > 3) {
+				throw new UsageError(
+					`unexpected argument: ${positionals[3]}`,
+					"Usage: nocket storage remove <name>",
+				);
+			}
+			assertOnlyAllowed(raw, new Set(["json", "quiet"]), '"nocket storage remove"');
+			return { kind: "storage-remove", name, flags: buildFlags(raw) };
+		}
+		if (action === "export") {
+			const rawName = positionals[2];
+			if (rawName === undefined) {
+				throw new UsageError("missing storage name", "Usage: nocket storage export <name> [file]");
+			}
+			const name = parseStorageName(rawName, "Usage: nocket storage export <name> [file]");
+			if (positionals.length > 4) {
+				throw new UsageError(
+					`unexpected argument: ${positionals[4]}`,
+					"Usage: nocket storage export <name> [file]",
+				);
+			}
+			const output = positionals[3];
+			if (output !== undefined && output.length === 0) {
+				throw new UsageError(
+					"output file must not be empty",
+					"Usage: nocket storage export <name> [file]",
+				);
+			}
+			assertOnlyAllowed(raw, new Set(["json", "quiet"]), '"nocket storage export"');
+			return {
+				kind: "storage-export",
+				name,
+				...(output !== undefined ? { output } : {}),
+				flags: buildFlags(raw),
+			};
+		}
+		if (action === "import") {
+			const file = positionals[2];
+			if (file === undefined) {
+				throw new UsageError(
+					"missing archive file",
+					"Usage: nocket storage import <file> [--name <name>] [--force]",
+				);
+			}
+			if (positionals.length > 3) {
+				throw new UsageError(
+					`unexpected argument: ${positionals[3]}`,
+					"Usage: nocket storage import <file> [--name <name>] [--force]",
+				);
+			}
+			assertOnlyAllowed(
+				raw,
+				new Set(["json", "quiet", "name", "force"]),
+				'"nocket storage import"',
+			);
+			const targetName =
+				raw.name !== undefined
+					? parseStorageName(raw.name, "Usage: nocket storage import <file> --name <name>")
+					: undefined;
+			return {
+				kind: "storage-import",
+				file,
+				...(targetName !== undefined ? { name: targetName } : {}),
+				force: raw.force === true,
+				flags: buildFlags(raw),
+			};
+		}
+		throw new UsageError(
+			action === undefined ? "missing storage command" : `unknown storage command: ${action}`,
+			usage,
+		);
+	}
+
 	throw new UsageError(
 		`unknown command: ${first}`,
-		"Available commands: run, template, help. Run 'nocket --help' for usage.",
+		"Available commands: run, template, storage, help. Run 'nocket --help' for usage.",
 	);
 }

@@ -243,3 +243,67 @@ test("repeated single-value options: last one wins", () => {
 		assert.equal(command.flags.template, "alpine");
 	}
 });
+
+test("storage commands parse list, remove, export and import options", () => {
+	const defaults = { ports: [], json: false, quiet: false };
+	assert.deepEqual(parseArgs(["storage", "list"]), { kind: "storage-list", flags: defaults });
+	assert.deepEqual(parseArgs(["storage", "list", "--json"]), {
+		kind: "storage-list",
+		flags: { ...defaults, json: true },
+	});
+	assert.deepEqual(parseArgs(["storage", "remove", "work"]), {
+		kind: "storage-remove",
+		name: "work",
+		flags: defaults,
+	});
+	assert.deepEqual(parseArgs(["storage", "export", "work"]), {
+		kind: "storage-export",
+		name: "work",
+		flags: defaults,
+	});
+	assert.deepEqual(parseArgs(["storage", "export", "work", "backup.nocket", "--json"]), {
+		kind: "storage-export",
+		name: "work",
+		output: "backup.nocket",
+		flags: { ...defaults, json: true },
+	});
+	assert.deepEqual(parseArgs(["storage", "import", "backup.nocket"]), {
+		kind: "storage-import",
+		file: "backup.nocket",
+		force: false,
+		flags: defaults,
+	});
+	assert.deepEqual(
+		parseArgs(["storage", "import", "backup.nocket", "--name", "copy", "--force", "-q"]),
+		{
+			kind: "storage-import",
+			file: "backup.nocket",
+			name: "copy",
+			force: true,
+			flags: { ...defaults, quiet: true },
+		},
+	);
+	assert.ok(HELP_TEXT.includes("nocket storage list"));
+	assert.ok(HELP_TEXT.includes("nocket storage export"));
+	assert.ok(HELP_TEXT.includes("--force"));
+});
+
+test("storage commands reject missing values, bad names and unrelated flags", () => {
+	assert.match(parseError(["storage"]).message, /missing storage command/);
+	assert.match(parseError(["storage", "bogus"]).message, /unknown storage command: bogus/);
+	assert.match(parseError(["storage", "list", "extra"]).message, /unexpected argument: extra/);
+	assert.match(parseError(["storage", "list", "--force"]).message, /--force is not supported/);
+	assert.match(parseError(["storage", "remove"]).message, /missing storage name/);
+	assert.match(parseError(["storage", "remove", "../bad"]).message, /invalid storage name/);
+	assert.match(parseError(["storage", "remove", "work", "extra"]).message, /unexpected argument/);
+	assert.match(parseError(["storage", "export"]).message, /missing storage name/);
+	assert.match(parseError(["storage", "export", "work", "a", "b"]).message, /unexpected argument/);
+	assert.match(parseError(["storage", "import"]).message, /missing archive file/);
+	assert.match(parseError(["storage", "import", "a", "b"]).message, /unexpected argument/);
+	assert.match(
+		parseError(["storage", "import", "a", "--name", "bad/name"]).message,
+		/invalid storage name/,
+	);
+	assert.match(parseError(["run", "--name", "x", "echo"]).message, /--name only works/);
+	assert.match(parseError(["run", "--force", "echo"]).message, /--force only works/);
+});

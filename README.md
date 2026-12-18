@@ -7,6 +7,7 @@
 [![npm @nocket/cli](https://img.shields.io/npm/v/@nocket/cli?label=%40nocket%2Fcli)](https://www.npmjs.com/package/@nocket/cli)
 [![npm @nocket/web](https://img.shields.io/npm/v/@nocket/web?label=%40nocket%2Fweb)](https://www.npmjs.com/package/@nocket/web)
 [![npm @nocket/core](https://img.shields.io/npm/v/@nocket/core?label=%40nocket%2Fcore)](https://www.npmjs.com/package/@nocket/core)
+[![npm @nocket/mcp](https://img.shields.io/npm/v/@nocket/mcp?label=%40nocket%2Fmcp)](https://www.npmjs.com/package/@nocket/mcp)
 
 **A portable Linux machine in WebAssembly — unified, minimalist, extensible.**
 
@@ -30,8 +31,9 @@ await vm.stop();
 
 > **Status — 0.3.0.** Published on npm: `@nocket/node` (Node SDK + runtime),
 > `@nocket/cli` (the `nocket` command), `@nocket/core` and `@nocket/web` (browser
-> SDK). They are versioned in lockstep with Changesets. Android, iOS, React
-> Native and Flutter shells are planned for M2–M4 (see [Roadmap](#roadmap)).
+> SDK); `@nocket/mcp` (the MCP sandbox server) is added in the next release. They
+> are versioned in lockstep with Changesets. Android, iOS, React Native and
+> Flutter shells are planned for M2–M4 (see [Roadmap](#roadmap)).
 
 ## Why Nocket
 
@@ -48,7 +50,12 @@ await vm.stop();
   `restore`, `reset`, `expose`, `stop`. Headless: no desktop, no GL/Vulkan.
 - **Safe persistent storage.** Named data disks carry metadata (which base they
   belong to) and an exclusive lock, so two processes cannot corrupt one disk and
-  a template/base mismatch fails fast with a clear hint.
+  a template/base mismatch fails fast with a clear hint. List, remove, export
+  and import storages as compact checksummed `.nocket` archives (Node CLI/SDK
+  and browser helpers).
+- **Agent sandbox over MCP.** `@nocket/mcp` exposes a safe-by-default Linux
+  sandbox to any MCP client: run commands, read/write files, install packages
+  and opt in to network, persistent storage and host mounts.
 - **Typed errors with hints.** Every failure is a `MachineError` with a stable
   code, a readable message and an actionable hint. Guest non-zero exits are
   results, not errors.
@@ -86,6 +93,31 @@ nocket --template alpine --storage work   # interactive shell (Ctrl-] quits)
 # or without installing the CLI globally:
 npx @nocket/cli run "uname -a"
 ```
+
+Manage persistent storages:
+
+```sh
+nocket storage list
+nocket storage export work work.nocket
+nocket storage import work.nocket --name restored
+nocket storage remove restored
+```
+
+Or run Nocket as a stdio MCP server for an AI agent:
+
+```json
+{
+	"mcpServers": {
+		"nocket": {
+			"command": "npx",
+			"args": ["-y", "@nocket/mcp", "--storage", "work", "--allow", "dl-cdn.alpinelinux.org"]
+		}
+	}
+}
+```
+
+See [MCP server](#mcp-server) and [`packages/mcp/README.md`](packages/mcp/README.md)
+for the tool and option reference.
 
 For an isolated runtime instance (for example a per-tenant cache directory):
 
@@ -257,7 +289,18 @@ template base**:
   `persist` naming, template resume, base mismatch and in-use errors work like
   Node (`E_STORAGE`), and there are no disk or lock files. Storage is scoped to
   the browser origin (not shared across browsers or devices); clearing site data
-  removes it. OPFS/dedicated-worker storage is not used yet.
+  removes it. OPFS/dedicated-worker storage is not used yet (see the
+  [worker/OPFS research](docs/research/2026-12-19-browser-worker-opfs.md)).
+- **Managing and backing up storages:** `nocket storage list` reports `ready`,
+  `in-use`, `corrupt`, `missing-disk` and `orphan` entries; `nocket storage
+  remove <name>` deletes a storage (refused while in use); `nocket storage
+  export <name> [file]` and `nocket storage import <file> [--name <name>]
+  [--force]` write/read compact checksummed `.nocket` archives (gzipped sparse
+  kwsparse disk + JSON metadata, validated before replacing anything). The same
+  operations are exported from `@nocket/node/runtime` (`listStorages`,
+  `removeStorage`, `exportStorage`, `importStorage`) and from `@nocket/web`
+  (`exportStorage` returns a `Blob`; `importStorage` accepts `Blob`,
+  `ArrayBuffer` or `Uint8Array`). Archives move between Node and the browser.
 
 ## Snapshots, restore and reset
 
@@ -348,6 +391,11 @@ nocket run --json "<command>"          print {"stdout","stderr","exitCode","sign
 nocket template list                   list official templates and install status
 nocket template install <name>         download what a template needs (the alpine image)
 nocket template remove <name>          remove downloaded template artifacts
+nocket storage list [--json]           list named storages and their status
+nocket storage remove <name>           delete a named storage (refused while in use)
+nocket storage export <name> [file]    export a storage to a .nocket archive
+nocket storage import <file> [--name <name>] [--force]
+                                       import a storage archive (refuses existing unless --force)
 nocket --help | --version
 ```
 
@@ -375,12 +423,30 @@ boundary — see [Network policy](docs/guides/network-policy.md).
   `SIGHUP`/`SIGINT`/`SIGTERM` (exit `128 + signal`) shut the machine down cleanly
   and always restore the terminal's raw mode.
 
+## MCP server
+
+[`@nocket/mcp`](https://www.npmjs.com/package/@nocket/mcp) is a stdio MCP server
+(binary `nocket-mcp`) that gives an AI agent one lazy Linux sandbox with tools
+`sandbox_status`, `sandbox_boot`, `sandbox_stop`, `sandbox_exec`,
+`sandbox_read_file` and `sandbox_write_file`.
+
+- **Safe defaults:** `@nocket/alpine`, ephemeral storage, network **off**, no host
+  mounts, serialized calls, bounded time/output, 15-minute idle auto-stop and
+  shutdown on stdin EOF/signals that stops the machine and releases its storage.
+- **Human-like inside the guest:** delete files, run scripts, start processes and
+  `sudo apk add` packages; host files are only touched through an explicit
+  read-write `--mount <guest>=<host>`. Enable package installs with `--allow
+  dl-cdn.alpinelinux.org` (fail-closed allow list) or `--net on`; keep state with
+  `--storage <name>`; pre-install Alpine with `nocket template install @nocket/alpine`.
+- See [`packages/mcp/README.md`](packages/mcp/README.md) and the
+  [agent sandbox guide](docs/guides/agent-sandbox.md#mcp-server-nocketmcp).
+
 ## Platform support
 
-| Platform               | Package                                       | Engine requirement                                          | Notes                                                                                                                                                                                                                                                                     |
-| ---------------------- | --------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node.js (macOS, Linux) | `@nocket/node`, `@nocket/cli`, `@nocket/core` | Node ≥ 24.20 with JSPI (tested on 24.24.0)                  | Full feature set. Windows is untested.                                                                                                                                                                                                                                    |
-| Browsers               | `@nocket/web`                                 | Chrome/Edge 137+, Firefox 153+, Safari 27+ (iOS/iPadOS 27+) | `@nocket/base`, bundled `@nocket/alpine` (Range-capable static host), `{ url }` distro, IndexedDB persistent storage (Web Locks), `fs`, snapshots, `expose().fetch`, policy/custom `NetBackend`. No host sockets, `{ path }`, OPFS storage or browser network by default. |
+| Platform               | Package                                                      | Engine requirement                                          | Notes                                                                                                                                                                                                                                                                                                    |
+| ---------------------- | ------------------------------------------------------------ | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node.js (macOS, Linux) | `@nocket/node`, `@nocket/cli`, `@nocket/core`, `@nocket/mcp` | Node ≥ 24.20 with JSPI (tested on 24.24.0)                  | Full feature set, plus the MCP agent sandbox server. Windows is untested.                                                                                                                                                                                                                                |
+| Browsers               | `@nocket/web`                                                | Chrome/Edge 137+, Firefox 153+, Safari 27+ (iOS/iPadOS 27+) | `@nocket/base`, bundled `@nocket/alpine` (Range-capable static host), `{ url }` distro, IndexedDB persistent storage (Web Locks) with list/remove/export/import, `fs`, snapshots, `expose().fetch`, policy/custom `NetBackend`. No host sockets, `{ path }`, OPFS storage or browser network by default. |
 
 Known limits inherited from the engine: no IPv6; no inbound connections except
 through `expose()`; CPU-heavy work (e.g. video transcoding) is much slower than
@@ -399,9 +465,14 @@ Playwright Firefox 162 and WebKit 27.2 (Safari 27.2 engine) on every CI run with
   signal-safe interactive shell; hardened policy binding; fresh review fixes;
   packages split into `@nocket/node` (Node SDK + runtime) and `@nocket/cli` (CLI),
   published on npm.
+- **0.4.0 — Agent sandbox & storage lifecycle:** `@nocket/mcp` stdio MCP server
+  with safe defaults, serialized tools, idle shutdown and real-VM tests; storage
+  management and `.nocket` sparse backup archives in Node CLI/SDK and `@nocket/web`.
 - **M2 next — Browser parity & Android:** browser persistent storage
-  (IndexedDB + Web Locks) and bundled Alpine image in `@nocket/web` (implemented);
-  OPFS/dedicated-worker kernel host, Kotlin library, headless WebView host with
+  (IndexedDB + Web Locks), bundled Alpine image and storage backups in
+  `@nocket/web` are implemented; worker-hosted kernel + OPFS storage are
+  researched in `docs/research/2026-12-19-browser-worker-opfs.md`; remaining:
+  worker/OPFS implementation, Kotlin library, headless WebView host with
   COOP/COEP, native socket `NetBackend` over a bridge, lifecycle snapshot/resume.
 - **M3 — iOS:** Swift Package (`WKWebView`, `WKURLSchemeHandler`,
   `Network.framework` backend).
@@ -414,11 +485,13 @@ Playwright Firefox 162 and WebKit 27.2 (Safari 27.2 engine) on every CI run with
 packages/core   @nocket/core   universal Machine API, errors, templates, policy, fs, storage contract
 packages/node   @nocket/node   Node runtime + Node SDK (Node SDK API; runtime helpers at ./runtime)
 packages/cli    @nocket/cli    nocket CLI (args, UI, shell/run/template; depends on @nocket/node)
-packages/web    @nocket/web    browser runtime, storage, bundle + unkernel.wasm + alpine.erofs
+packages/web    @nocket/web    browser runtime, storage + archive helpers, bundle + unkernel.wasm + alpine.erofs
+packages/mcp    @nocket/mcp    stdio MCP server for AI agent sandboxes (bin: nocket-mcp)
 apps/demo       @nocket/demo   static Vercel demo (persistent @nocket/alpine), Range preview server, browser tests
 distros/                     pinned Alpine distro image copied into @nocket/web's dist
 examples/                    node.mjs
 docs/guides/                 sandbox, persistence, network policy recipes
+docs/research/               browser persistence and worker/OPFS research notes
 docs/RELEASING.md            Changesets + npm trusted publishing
 docs/superpowers/            design spec, plans, research notes
 vercel.json                  Vercel build/output config for apps/demo/dist
@@ -438,7 +511,7 @@ node examples/node.mjs   # SDK smoke example (after build)
 bun run lint             # Biome
 bun run typecheck        # tsc --noEmit in every package
 bun run test:unit        # fast unit tests (no VM), including the demo Range static server
-bun run test:vm          # real base-shell VM tests + CLI process tests (offline)
+bun run test:vm          # real base-shell VM tests, CLI process tests and MCP stdio tests (offline)
 bun run test:integration # network: alpine template, storage resume, expose, policy, CLI template install
 bun run test:browser     # web bundle browser suite (NOCKET_BROWSER selects chrome|chromium|firefox|webkit|all)
 bun run test:demo        # demo browser suite (same NOCKET_BROWSER selector)
@@ -456,9 +529,9 @@ Notes:
   `NOCKET_BROWSER=firefox`, `webkit` or `all`. Firefox and WebKit need
   `node node_modules/playwright-core/cli.js install firefox webkit`; CI runs all
   three engines with `NOCKET_BROWSER=all`.
-- Versioning is lockstep across `@nocket/core`, `@nocket/node`, `@nocket/cli` and
-  `@nocket/web` via Changesets; releases are published from GitHub Actions with
-  npm trusted publishing (OIDC) and provenance — see
+- Versioning is lockstep across `@nocket/core`, `@nocket/node`, `@nocket/cli`,
+  `@nocket/web` and `@nocket/mcp` via Changesets; releases are published from
+  GitHub Actions with npm trusted publishing (OIDC) and provenance — see
   [docs/RELEASING.md](./docs/RELEASING.md).
 - `NOCKET_DEBUG=1` prints stack traces in CLI error output and engine log lines
   (on Node to stderr; in browsers set `globalThis.NOCKET_DEBUG = true`).

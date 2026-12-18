@@ -23,6 +23,30 @@ export type {
 	StorageMetadata,
 } from "./runtime.ts";
 export type {
+	StorageArchiveDisk,
+	StorageArchiveHeader,
+} from "./storage-archive.ts";
+export {
+	encodeStorageArchiveHeader,
+	parseStorageArchiveHeader,
+	STORAGE_ARCHIVE_BLOCK_SIZE,
+	STORAGE_ARCHIVE_FORMAT,
+	STORAGE_ARCHIVE_MAGIC,
+	STORAGE_ARCHIVE_MAX_DISK_SIZE,
+	STORAGE_ARCHIVE_MAX_HEADER_BYTES,
+	STORAGE_ARCHIVE_VERSION,
+	STORAGE_NAME_PATTERN,
+	serializeStorageArchiveHeader,
+	validateStorageArchiveHeader,
+} from "./storage-archive.ts";
+export type {
+	StorageImportOptions,
+	StorageImportResult,
+	StorageInfo,
+	StorageRemoveResult,
+	StorageStatus,
+} from "./storage-management.ts";
+export type {
 	OfficialTemplate,
 	OfficialTemplateName,
 	TemplateAlias,

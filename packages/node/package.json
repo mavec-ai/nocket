@@ -44,9 +44,9 @@
 	"scripts": {
 		"build": "tsdown",
 		"typecheck": "tsc --noEmit -p tsconfig.json",
-		"test": "node --test test/runtime.test.ts && node --test --test-concurrency=1 test/vm.test.ts",
-		"test:unit": "node --test test/runtime.test.ts",
-		"test:vm": "node --test --test-concurrency=1 test/vm.test.ts"
+		"test": "node --test test/runtime.test.ts test/storage.test.ts && node --test --test-concurrency=1 test/vm.test.ts test/storage-vm.test.ts",
+		"test:unit": "node --test test/runtime.test.ts test/storage.test.ts",
+		"test:vm": "node --test --test-concurrency=1 test/vm.test.ts test/storage-vm.test.ts"
 	},
 	"dependencies": {
 		"@nocket/core": "^0.3.0",

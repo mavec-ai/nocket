@@ -531,6 +531,247 @@ async function runSuite(browser, target) {
 	assert.equal(storage.fallbackRecovered, "recovered\n");
 
 	// -----------------------------------------------------------------------
+	// Storage management: list, export, remove, import, archive validation
+	// -----------------------------------------------------------------------
+	const management = await page.evaluate(async () => {
+		const out = {};
+		const { Machine, isMachineError, listStorages, removeStorage, exportStorage, importStorage } =
+			await import("/index.mjs");
+		out.functions = [listStorages, removeStorage, exportStorage, importStorage].every(
+			(fn) => typeof fn === "function",
+		);
+		const errorOf = async (promise) => {
+			try {
+				await promise;
+				return null;
+			} catch (error) {
+				return {
+					machine: isMachineError(error),
+					code: error?.code ?? null,
+					message: String(error?.message ?? error),
+					hint: error?.hint ?? null,
+				};
+			}
+		};
+		const databases = async () =>
+			typeof indexedDB.databases === "function"
+				? (await indexedDB.databases()).map((entry) => entry.name ?? "")
+				: [];
+
+		const initial = await listStorages();
+		const statuses = Object.fromEntries(initial.map((entry) => [entry.name, entry.status]));
+		out.initialStatuses = {
+			webStore: statuses["web-store"],
+			fallback: statuses.fallback,
+			corrupt: statuses.corrupt,
+			invalid: statuses.invalid,
+			missing: statuses.missing,
+			orphan: statuses.orphan,
+		};
+		out.initialEntries = {
+			webStore: initial.find((entry) => entry.name === "web-store"),
+			orphan: initial.find((entry) => entry.name === "orphan"),
+		};
+
+		const vm = await Machine.boot({ storage: { name: "mgmt-store" } });
+		await vm.exec("sh", ["-c", "echo management > /data/mgmt.txt"]);
+		const inUseList = await listStorages();
+		out.inUseEntry = inUseList.find((entry) => entry.name === "mgmt-store");
+		out.removeInUse = await errorOf(removeStorage("mgmt-store"));
+		out.exportInUse = await errorOf(exportStorage("mgmt-store"));
+		await vm.stop();
+
+		out.readyEntry = (await listStorages()).find((entry) => entry.name === "mgmt-store");
+		const blob = await exportStorage("mgmt-store");
+		out.blob = {
+			isBlob: blob instanceof Blob,
+			size: blob.size,
+			type: blob.type,
+		};
+		const bytes = new Uint8Array(await blob.arrayBuffer());
+		const prefix = new TextDecoder().decode(bytes.subarray(0, 2048));
+		out.magic = prefix.startsWith("NOCKET-STORAGE-BACKUP 1\n");
+		const first = prefix.indexOf("\n");
+		const second = prefix.indexOf("\n", first + 1);
+		const header = JSON.parse(prefix.slice(first + 1, second));
+		out.header = header;
+
+		out.removed = await removeStorage("mgmt-store");
+		out.afterRemoveListed = (await listStorages()).some((entry) => entry.name === "mgmt-store");
+		out.afterRemoveMeta = localStorage.getItem("nocket:storage:mgmt-store");
+		out.afterRemoveDb = (await databases()).includes("kwdisk:nocket.mgmt-store-v1");
+		out.removeAgain = await errorOf(removeStorage("mgmt-store"));
+
+		out.imported = await importStorage(blob, { name: "mgmt-restored" });
+		const restoredMeta = JSON.parse(localStorage.getItem("nocket:storage:mgmt-restored") ?? "null");
+		out.restoredMeta = restoredMeta;
+		out.restoredListed = (await listStorages()).find((entry) => entry.name === "mgmt-restored");
+		const restoredVm = await Machine.boot({ storage: { name: "mgmt-restored" } });
+		out.restoredTemplate = restoredVm.info.template;
+		out.restoredRead = (await restoredVm.exec("cat /data/mgmt.txt")).stdout;
+		await restoredVm.exec("sh", ["-c", "echo changed > /data/after.txt"]);
+		await restoredVm.stop();
+
+		out.conflict = await errorOf(
+			importStorage(new Uint8Array(await blob.arrayBuffer()), { name: "mgmt-restored" }),
+		);
+
+		const corruptBytes = new Uint8Array(await blob.arrayBuffer());
+		corruptBytes[corruptBytes.length - 1] ^= 0xff;
+		out.forceCorrupt = await errorOf(
+			importStorage(corruptBytes.buffer, { name: "mgmt-restored", force: true }),
+		);
+		const checkVm = await Machine.boot({ storage: { name: "mgmt-restored" } });
+		out.afterFailedForce = {
+			changed: (await checkVm.exec("cat /data/after.txt")).stdout,
+			mgmt: (await checkVm.exec("cat /data/mgmt.txt")).stdout,
+		};
+		await checkVm.stop();
+
+		out.forced = await importStorage(new Uint8Array(await blob.arrayBuffer()).buffer, {
+			name: "mgmt-restored",
+			force: true,
+		});
+		const forcedVm = await Machine.boot({ storage: { name: "mgmt-restored" } });
+		out.afterForceHasAfterFile = (await forcedVm.exec("test -f /data/after.txt")).exitCode === 0;
+		out.afterForceRead = (await forcedVm.exec("cat /data/mgmt.txt")).stdout;
+		await forcedVm.stop();
+
+		out.defaultImport = await importStorage(blob);
+		out.defaultListed = (await listStorages()).find((entry) => entry.name === "mgmt-store");
+
+		out.badMagic = await errorOf(
+			importStorage(new Blob([new TextEncoder().encode("not an archive")]), {
+				name: "bad-target",
+			}),
+		);
+		out.badHeader = await errorOf(
+			importStorage(
+				new Blob([
+					new TextEncoder().encode('NOCKET-STORAGE-BACKUP 1\n{"format":"nocket-storage"}\nbody'),
+				]),
+				{ name: "bad-header" },
+			),
+		);
+		out.badType = await errorOf(importStorage(123, { name: "bad-type" }));
+		out.badLeftovers = {
+			meta: [
+				localStorage.getItem("nocket:storage:bad-target"),
+				localStorage.getItem("nocket:storage:bad-header"),
+				localStorage.getItem("nocket:storage:bad-type"),
+			],
+			dbs: (await databases()).filter((name) => /bad-(target|header|type)/.test(name)),
+		};
+
+		localStorage.setItem("nocket:storage:corrupt", "{bad json");
+		out.corruptStatus = (await listStorages()).find((entry) => entry.name === "corrupt")?.status;
+		out.corruptExport = await errorOf(exportStorage("corrupt"));
+		out.corruptRemove = await removeStorage("corrupt");
+		out.invalidRemove = await removeStorage("invalid");
+		out.missingExport = await errorOf(exportStorage("missing"));
+		out.missingRemove = await removeStorage("missing");
+		out.orphanExport = await errorOf(exportStorage("orphan"));
+		out.orphanRemove = await removeStorage("orphan");
+		out.orphanStatus = initial.find((entry) => entry.name === "orphan")?.status;
+
+		// Clean up the storages this section created.
+		await removeStorage("mgmt-restored");
+		await removeStorage("mgmt-store");
+		out.finalNames = (await listStorages()).map((entry) => entry.name);
+		return out;
+	});
+
+	assert.equal(management.functions, true);
+	assert.deepEqual(management.initialStatuses, {
+		webStore: "ready",
+		fallback: "ready",
+		corrupt: "corrupt",
+		invalid: "corrupt",
+		missing: "missing-disk",
+		orphan: "orphan",
+	});
+	assert.equal(management.initialEntries.webStore.template, "@nocket/base");
+	assert.equal(management.initialEntries.webStore.base, "base");
+	assert.match(management.initialEntries.orphan.detail, /no metadata/);
+	assert.equal(management.inUseEntry.status, "in-use");
+	assert.match(management.inUseEntry.detail, /in use by another tab or machine/);
+	assert.equal(management.removeInUse.code, "E_STORAGE");
+	assert.match(management.removeInUse.message, /in use by another tab or machine/);
+	assert.equal(management.exportInUse.code, "E_STORAGE");
+	assert.match(management.exportInUse.message, /in use by another tab or machine/);
+	assert.equal(management.readyEntry.status, "ready");
+	assert.deepEqual(management.blob.isBlob, true);
+	assert.ok(management.blob.size > 1000);
+	assert.equal(management.blob.type, "application/octet-stream");
+	assert.equal(management.magic, true);
+	assert.equal(management.header.format, "nocket-storage");
+	assert.equal(management.header.version, 1);
+	assert.equal(management.header.name, "mgmt-store");
+	assert.equal(management.header.base, "base");
+	assert.equal(management.header.template, "@nocket/base");
+	assert.equal(management.header.engine, engineVersion);
+	assert.equal(management.header.disk.format, "kwsparse+gzip");
+	assert.equal(management.header.disk.size, 4 * 1024 * 1024 * 1024);
+	assert.equal(management.header.disk.blockSize, 4096);
+	assert.ok(management.header.disk.blocks > 0);
+	assert.match(management.header.disk.sha256, /^[a-f0-9]{64}$/);
+	assert.deepEqual(management.removed, {
+		name: "mgmt-store",
+		removed: ["kwdisk:nocket.mgmt-store-v1", "nocket:storage:mgmt-store"],
+	});
+	assert.equal(management.afterRemoveListed, false);
+	assert.equal(management.afterRemoveMeta, null);
+	assert.equal(management.afterRemoveDb, false);
+	assert.equal(management.removeAgain.code, "E_STORAGE");
+	assert.match(management.removeAgain.message, /does not exist/);
+	assert.equal(management.imported.name, "mgmt-restored");
+	assert.equal(management.imported.base, "base");
+	assert.equal(management.imported.template, "@nocket/base");
+	assert.equal(management.imported.replaced, false);
+	assert.equal(management.imported.createdAt, management.header.createdAt);
+	assert.equal(management.imported.archiveBytes, management.blob.size);
+	assert.equal(management.imported.diskSize, 4 * 1024 * 1024 * 1024);
+	assert.equal(management.imported.blocks, management.header.disk.blocks);
+	assert.ok(management.imported.bodyBytes > 0);
+	assert.equal(management.restoredMeta.version, 1);
+	assert.equal(management.restoredMeta.name, "mgmt-restored");
+	assert.equal(management.restoredMeta.template, "@nocket/base");
+	assert.equal(management.restoredMeta.createdAt, management.header.createdAt);
+	assert.equal(management.restoredListed.status, "ready");
+	assert.equal(management.restoredTemplate, "@nocket/base");
+	assert.equal(management.restoredRead, "management\n");
+	assert.equal(management.conflict.code, "E_STORAGE");
+	assert.match(management.conflict.message, /already exists/);
+	assert.match(management.conflict.hint, /force/);
+	assert.equal(management.forceCorrupt.code, "E_STORAGE");
+	assert.match(management.forceCorrupt.message, /checksum|gzip|invalid/i);
+	assert.deepEqual(management.afterFailedForce, { changed: "changed\n", mgmt: "management\n" });
+	assert.equal(management.forced.replaced, true);
+	assert.equal(management.afterForceHasAfterFile, false);
+	assert.equal(management.afterForceRead, "management\n");
+	assert.equal(management.defaultImport.name, "mgmt-store");
+	assert.equal(management.defaultListed.status, "ready");
+	assert.equal(management.badMagic.code, "E_STORAGE");
+	assert.match(management.badMagic.message, /missing or wrong magic/);
+	assert.equal(management.badHeader.code, "E_STORAGE");
+	assert.equal(management.badType.code, "E_OPTION");
+	assert.deepEqual(management.badLeftovers, { meta: [null, null, null], dbs: [] });
+	assert.equal(management.orphanStatus, "orphan");
+	assert.equal(management.corruptExport.code, "E_STORAGE");
+	assert.match(management.corruptExport.message, /corrupt/);
+	assert.equal(management.missingExport.code, "E_STORAGE");
+	assert.match(management.missingExport.message, /missing its disk/);
+	assert.equal(management.orphanExport.code, "E_STORAGE");
+	assert.match(management.orphanExport.message, /no metadata/);
+	assert.match(management.corruptRemove.removed.join(","), /nocket:storage:corrupt/);
+	assert.match(management.invalidRemove.removed.join(","), /nocket:storage:invalid/);
+	assert.match(management.missingRemove.removed.join(","), /nocket:storage:missing/);
+	assert.match(management.orphanRemove.removed.join(","), /kwdisk:nocket\.orphan-v1/);
+	assert.equal(management.finalNames.includes("mgmt-store"), false);
+	assert.equal(management.finalNames.includes("mgmt-restored"), false);
+	assert.equal(management.finalNames.includes("corrupt"), false);
+
+	// -----------------------------------------------------------------------
 	// Alpine in the browser: bundled image + persistent root overlay
 	// -----------------------------------------------------------------------
 	const alpine = await page.evaluate(async () => {

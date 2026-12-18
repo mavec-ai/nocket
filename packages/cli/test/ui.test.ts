@@ -4,7 +4,9 @@ import { MachineError } from "@nocket/node";
 import {
 	colorEnabled,
 	formatBanner,
+	formatBytes,
 	formatJsonResult,
+	formatStorageList,
 	formatTemplateList,
 	ProgressPrinter,
 	renderError,
@@ -168,4 +170,48 @@ test("ProgressPrinter is silent when disabled or not a TTY", () => {
 	b.update({ stage: "boot", detail: "@nocket/base" });
 	b.finish(info, 10);
 	assert.equal(piped.text, "");
+});
+
+test("formatBytes and formatStorageList render storage states", () => {
+	assert.equal(formatBytes(undefined), "—");
+	assert.equal(formatBytes(0), "0 B");
+	assert.equal(formatBytes(1023), "1023 B");
+	assert.equal(formatBytes(1024), "1.0 KiB");
+	assert.equal(formatBytes(3 * 1024 * 1024), "3.0 MiB");
+	assert.equal(formatBytes(4 * 1024 * 1024 * 1024), "4.0 GiB");
+	assert.equal(formatStorageList([], { color: false }), "no storages\n");
+	const entries = [
+		{
+			name: "work",
+			status: "ready" as const,
+			base: "alpine" as const,
+			template: "@nocket/alpine" as const,
+			createdAt: "2026-12-19T01:02:03.000Z",
+			sizeBytes: 4 * 1024 * 1024 * 1024,
+			allocatedBytes: 1536 * 1024,
+		},
+		{
+			name: "busy",
+			status: "in-use" as const,
+			base: "base" as const,
+			template: "@nocket/base" as const,
+			createdAt: "2026-12-18T01:02:03.000Z",
+			pid: 4242,
+		},
+		{
+			name: "broken",
+			status: "corrupt" as const,
+			detail: 'metadata for storage "broken" is corrupt',
+		},
+	];
+	const text = formatStorageList(entries, { color: false });
+	const lines = text.trimEnd().split("\n");
+	assert.match(lines[0] ?? "", /^NAME\s+TEMPLATE\s+CREATED\s+USED\s+STATUS$/);
+	assert.match(lines[1] ?? "", /^work\s+@nocket\/alpine\s+2026-12-19\s+1\.5 MiB\s+ready$/);
+	assert.match(lines[2] ?? "", /^busy\s+@nocket\/base\s+2026-12-18\s+—\s+in use \(pid 4242\)$/);
+	assert.match(lines[3] ?? "", /^broken\s+—\s+—\s+—\s+corrupt\s+metadata for storage/);
+	assert.equal(text.includes("\u001b["), false);
+	const colored = formatStorageList(entries, { color: true });
+	assert.equal(colored.includes("\u001b["), true);
+	assert.match(stripAnsi(colored), /work\s+@nocket\/alpine/);
 });

@@ -460,3 +460,99 @@ test("nocket run --workdir follows symlinks to directories", async () => {
 		assert.equal(result.stdout, "through-symlink\n");
 	});
 });
+
+test("nocket storage lists, exports, imports, replaces and removes named storages", async () => {
+	await withTempDir(async (dir) => {
+		const cache = join(dir, "cache");
+		const cwd = join(dir, "cwd");
+		await mkdir(cwd, { recursive: true });
+		const env = { NOCKET_CACHE_DIR: cache };
+		const run = (args: string[]) => runCli(args, { env, cwd });
+
+		const empty = await run(["storage", "list"]);
+		assert.equal(empty.code, 0);
+		assert.equal(empty.stdout, "no storages\n");
+		assert.equal(empty.stderr, "");
+		assert.equal((await run(["storage", "list", "--json"])).stdout, "[]\n");
+
+		const create = await run(["run", "--storage", "shop", "echo hello > /data/hello.txt"]);
+		assert.equal(create.code, 0, create.stderr);
+
+		const listed = await run(["storage", "list"]);
+		assert.equal(listed.code, 0);
+		assert.match(listed.stdout, /^NAME\s+TEMPLATE\s+CREATED\s+USED\s+STATUS/m);
+		assert.match(listed.stdout, /shop\s+@nocket\/base\s+\d{4}-\d{2}-\d{2}\s+\S+ \S+\s+ready/);
+		const jsonList = JSON.parse((await run(["storage", "list", "--json"])).stdout) as Array<
+			Record<string, unknown>
+		>;
+		assert.equal(jsonList.length, 1);
+		assert.equal(jsonList[0]?.name, "shop");
+		assert.equal(jsonList[0]?.status, "ready");
+		assert.equal(jsonList[0]?.template, "@nocket/base");
+
+		const exported = await run(["storage", "export", "shop"]);
+		assert.equal(exported.code, 0, exported.stderr);
+		assert.match(exported.stdout, /^exported storage "shop" to .*shop\.nocket \(/);
+		assert.equal(existsSync(join(cwd, "shop.nocket")), true);
+
+		const exportedJson = await run(["storage", "export", "shop", "backup.nocket", "--json"]);
+		assert.equal(exportedJson.code, 0, exportedJson.stderr);
+		const exportInfo = JSON.parse(exportedJson.stdout) as Record<string, unknown>;
+		assert.equal(exportInfo.name, "shop");
+		assert.match(String(exportInfo.path), /\/cwd\/backup\.nocket$/);
+		assert.equal(exportInfo.diskSize, 4 * 1024 * 1024 * 1024);
+		assert.ok(typeof exportInfo.sha256 === "string" && exportInfo.sha256.length === 64);
+
+		const imported = await run(["storage", "import", "backup.nocket", "--name", "restored"]);
+		assert.equal(imported.code, 0, imported.stderr);
+		assert.match(
+			imported.stdout,
+			/^imported storage "restored" from .*backup\.nocket \(@nocket\/base, \d+ blocks\)\n$/,
+		);
+		const readBack = await run(["run", "--storage", "restored", "cat /data/hello.txt"]);
+		assert.equal(readBack.code, 0, readBack.stderr);
+		assert.equal(readBack.stdout, "hello\n");
+
+		const conflict = await run(["storage", "import", "backup.nocket", "--name", "restored"]);
+		assert.equal(conflict.code, 1);
+		assert.match(conflict.stderr, /error: storage "restored" already exists/);
+		assert.match(conflict.stderr, /--force/);
+
+		const change = await run(["run", "--storage", "restored", "echo changed > /data/hello.txt"]);
+		assert.equal(change.code, 0, change.stderr);
+		const forced = await run([
+			"storage",
+			"import",
+			"backup.nocket",
+			"--name",
+			"restored",
+			"--force",
+			"--json",
+		]);
+		assert.equal(forced.code, 0, forced.stderr);
+		const forceInfo = JSON.parse(forced.stdout) as Record<string, unknown>;
+		assert.equal(forceInfo.replaced, true);
+		assert.equal(
+			(await run(["run", "--storage", "restored", "cat /data/hello.txt"])).stdout,
+			"hello\n",
+		);
+
+		const removed = await run(["storage", "remove", "restored"]);
+		assert.equal(removed.code, 0, removed.stderr);
+		assert.match(
+			removed.stdout,
+			/^removed storage "restored" \(restored\.img, restored\.json\)\n$/,
+		);
+		const missing = await run(["storage", "remove", "restored"]);
+		assert.equal(missing.code, 1);
+		assert.match(missing.stderr, /error: storage "restored" does not exist/);
+		assert.match(missing.stderr, /hint: Run "nocket storage list"/);
+
+		const badUsage = await run(["storage", "list", "--force"]);
+		assert.equal(badUsage.code, 2);
+		assert.match(badUsage.stderr, /--force is not supported/);
+		const badName = await run(["storage", "remove", "../bad"]);
+		assert.equal(badName.code, 2);
+		assert.match(badName.stderr, /invalid storage name/);
+	});
+});

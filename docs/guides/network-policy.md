@@ -6,7 +6,8 @@
   half-close). A machine booted with no `net` option has full host egress.
 - **Web:** `net: "auto"` means no network (there are no host sockets). Pass a
   `NetBackend` (for example `wispBackend("wss://…")` from `@nocket/web`) to give
-  the guest a network.
+  the guest a network — without one, `apk add` inside browser Alpine cannot reach
+  a repository. Policy rules apply to that backend like on Node.
 - `net: "off"` boots without a network device at all.
 - `net: <NetBackend>` uses your own backend. A user backend passed to
   `Machine.boot` is wrapped per kernel in a managed facade: the engine closing

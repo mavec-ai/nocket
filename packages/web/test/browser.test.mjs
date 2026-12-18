@@ -1,5 +1,6 @@
 // Browser integration test for @nocket/web: static bundle checks plus a real
-// Chrome run of the built machine. Usage: node test/browser.test.mjs
+// Chrome run of the built machine, persistent storage and the bundled Alpine
+// image. Usage: node test/browser.test.mjs
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -12,10 +13,15 @@ import webPackage from "../package.json" with { type: "json" };
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = join(here, "..", "dist");
+const ALPINE_SHA256 = "562fe5903b78ff621cb06ba89c16a07a62eb951fbbad3a2873975a09541c28bc";
 
 function sha256(path) {
 	return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
+
+const require = createRequire(import.meta.url);
+const engineRoot = dirname(require.resolve("unkernel/package.json"));
+const engineVersion = JSON.parse(readFileSync(join(engineRoot, "package.json"), "utf8")).version;
 
 // ---------------------------------------------------------------------------
 // Static checks on the bundle (no browser needed)
@@ -50,9 +56,12 @@ assert.ok(
 	indexSource.includes('new URL("./unkernel.wasm", import.meta.url)'),
 	"bundle must resolve unkernel.wasm next to itself",
 );
+assert.ok(
+	indexSource.includes('new URL("./alpine.erofs", import.meta.url)'),
+	"bundle must resolve alpine.erofs next to itself",
+);
+assert.ok(indexSource.includes(ALPINE_SHA256), "bundle must carry the alpine image SHA-256");
 
-const require = createRequire(import.meta.url);
-const engineRoot = dirname(require.resolve("unkernel/package.json"));
 const engineWasm = join(engineRoot, "dist", "unkernel.wasm");
 const copiedWasm = join(dist, "unkernel.wasm");
 assert.equal(
@@ -62,14 +71,28 @@ assert.equal(
 );
 assert.ok(statSync(copiedWasm).size > 10 * 1024 * 1024);
 
+const alpineSource = join(here, "..", "..", "..", "distros", `alpine-${engineVersion}.erofs`);
+const copiedAlpine = join(dist, "alpine.erofs");
+assert.equal(
+	sha256(copiedAlpine),
+	ALPINE_SHA256,
+	"dist/alpine.erofs must match its pinned SHA-256",
+);
+assert.equal(
+	sha256(copiedAlpine),
+	sha256(alpineSource),
+	"dist/alpine.erofs must match the repository distro image",
+);
+
 // ---------------------------------------------------------------------------
-// Static server for dist/ + a blank fixture page
+// Static server for dist/ with Range support + a blank fixture page
 // ---------------------------------------------------------------------------
 const MIME = {
 	".mjs": "text/javascript; charset=utf-8",
 	".js": "text/javascript; charset=utf-8",
 	".wasm": "application/wasm",
 	".html": "text/html; charset=utf-8",
+	".erofs": "application/octet-stream",
 };
 const server = createServer((request, response) => {
 	const url = new URL(request.url ?? "/", "http://localhost");
@@ -92,10 +115,62 @@ const server = createServer((request, response) => {
 		response.end("not found");
 		return;
 	}
-	response.writeHead(200, {
+	const size = statSync(file).size;
+	const common = {
 		"content-type": MIME[extname(file)] ?? "application/octet-stream",
 		"cache-control": "no-store",
-	});
+		"accept-ranges": "bytes",
+		etag: `"${size}-${statSync(file).mtimeMs}"`,
+		"last-modified": statSync(file).mtime.toUTCString(),
+		"access-control-allow-origin": "*",
+		"access-control-expose-headers":
+			"Content-Range, Accept-Ranges, Content-Length, ETag, Last-Modified",
+	};
+	const range = request.headers.range;
+	if (range !== undefined) {
+		const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+		if (match === null || (match[1] === "" && match[2] === "")) {
+			response.writeHead(416, { ...common, "content-range": `bytes */${size}` });
+			response.end();
+			return;
+		}
+		let start;
+		let end;
+		if (match[1] === "") {
+			const suffix = Number(match[2]);
+			start = Math.max(0, size - suffix);
+			end = size - 1;
+		} else {
+			start = Number(match[1]);
+			end = match[2] === "" ? size - 1 : Math.min(Number(match[2]), size - 1);
+		}
+		if (
+			!Number.isSafeInteger(start) ||
+			!Number.isSafeInteger(end) ||
+			start > end ||
+			start >= size
+		) {
+			response.writeHead(416, { ...common, "content-range": `bytes */${size}` });
+			response.end();
+			return;
+		}
+		response.writeHead(206, {
+			...common,
+			"content-range": `bytes ${start}-${end}/${size}`,
+			"content-length": end - start + 1,
+		});
+		if (request.method === "HEAD") {
+			response.end();
+			return;
+		}
+		createReadStream(file, { start, end }).pipe(response);
+		return;
+	}
+	response.writeHead(200, { ...common, "content-length": size });
+	if (request.method === "HEAD") {
+		response.end();
+		return;
+	}
 	createReadStream(file).pipe(response);
 });
 
@@ -135,15 +210,23 @@ const baseUrl = `http://127.0.0.1:${port}/`;
 const browser = await launchBrowser();
 let failed = false;
 try {
-	const page = await browser.newPage();
+	const context = await browser.newContext();
+	const page = await context.newPage();
 	const pageErrors = [];
-	page.on("pageerror", (error) => pageErrors.push(`pageerror: ${error.message}`));
-	page.on("console", (message) => {
-		if (message.type() === "error") {
-			pageErrors.push(`console.error: ${message.text()}`);
-		}
-	});
+	const watchPage = (target, label) => {
+		target.on("pageerror", (error) => pageErrors.push(`${label} pageerror: ${error.message}`));
+		target.on("console", (message) => {
+			if (message.type() === "error") {
+				pageErrors.push(`${label} console.error: ${message.text()}`);
+			}
+		});
+	};
+	watchPage(page, "page1");
 	await page.goto(baseUrl);
+
+	// -----------------------------------------------------------------------
+	// Ephemeral base machine, API shapes, snapshot/restore, errors
+	// -----------------------------------------------------------------------
 	const results = await page.evaluate(async () => {
 		const out = {};
 		const mod = await import("/index.mjs");
@@ -190,11 +273,12 @@ try {
 		await vm.fs.write("/work/hello.txt", "from-host");
 		out.fsRead = await vm.fs.readText("/work/hello.txt");
 		out.fsList = await vm.fs.list("/work");
-		await new Promise((resolveDelay) => setTimeout(resolveDelay, 1300));
+		await vm.syncMounts();
 		out.guestCat = await vm.exec("cat /work/hello.txt");
 		await vm.exec("echo from-guest > /work/g.txt");
 		out.hostRead = await vm.fs.readText("/work/g.txt");
 		out.fsOutside = await errorOf(vm.fs.read("/etc/os-release"));
+		out.outputLimit = await errorOf(vm.exec("sh", ["-c", "yes"], { maxOutputBytes: 1024 }));
 
 		await vm.exec("sh", ["-c", "echo keep > /tmp/keep.txt"]);
 		const snap = await vm.snapshot();
@@ -222,8 +306,7 @@ try {
 		out.stopped = vm.state;
 
 		out.pythonNode = await errorOf(Machine.boot({ template: "python-node" }));
-		out.alpine = await errorOf(Machine.boot({ template: "@nocket/alpine" }));
-		out.persist = await errorOf(Machine.boot({ storage: "persist" }));
+		out.ffmpeg = await errorOf(Machine.boot({ template: "ffmpeg" }));
 		out.badOption = await errorOf(Machine.boot({ memoryMiB: 1 }));
 		out.unknownTemplate = await errorOf(Machine.boot({ template: "nope" }));
 		const aliasVm = await Machine.boot({ template: "@nocket/base" });
@@ -244,7 +327,7 @@ try {
 	assert.deepEqual(results.info, {
 		name: "nocket",
 		version: webPackage.version,
-		engine: "0.3.0-261211-8c60aa6",
+		engine: engineVersion,
 		template: "@nocket/base",
 		memoryMiB: 512,
 		cpus: 1,
@@ -253,7 +336,7 @@ try {
 		state: "running",
 		transport: "inline",
 		mounts: ["/work"],
-		supports: { storage: false, hostEndpoints: false },
+		supports: { storage: true, hostEndpoints: false },
 	});
 	assert.equal(results.uname.stdout, "Linux\n");
 	assert.equal(results.uname.exitCode, 0);
@@ -273,6 +356,9 @@ try {
 	assert.equal(results.guestCat.stdout, "from-host");
 	assert.equal(results.hostRead, "from-guest\n");
 	assert.equal(results.fsOutside.code, "E_PATH");
+	assert.equal(results.outputLimit.machine, true);
+	assert.equal(results.outputLimit.code, "E_IO");
+	assert.match(results.outputLimit.hint ?? "", /maxOutputBytes/);
 
 	assert.equal(results.snapshot.state, "stopped");
 	assert.equal(results.snapshot.memoryMiB, 512);
@@ -296,15 +382,347 @@ try {
 		results.pythonNode.hint ?? "",
 		/\/etc\/kw-apk-enable.*sudo apk add python3 nodejs npm/,
 	);
-	assert.equal(results.alpine.code, "E_TEMPLATE");
-	assert.match(results.alpine.hint ?? "", /\{ url/);
-	assert.match(results.alpine.hint ?? "", /@nocket\/base/);
-	assert.equal(results.persist.code, "E_UNSUPPORTED");
-	assert.match(results.persist.hint ?? "", /ephemeral/);
+	assert.equal(results.ffmpeg.code, "E_TEMPLATE");
+	assert.match(results.ffmpeg.hint ?? "", /\/etc\/kw-apk-enable.*sudo apk add ffmpeg/);
 	assert.equal(results.badOption.code, "E_OPTION");
 	assert.equal(results.unknownTemplate.code, "E_TEMPLATE");
 	assert.match(results.unknownTemplate.hint ?? "", /@nocket\/base, @nocket\/alpine/);
 	assert.equal(results.aliasTemplate, "@nocket/base");
+
+	// -----------------------------------------------------------------------
+	// Named IndexedDB storage: persistence, lock, resume, metadata errors
+	// -----------------------------------------------------------------------
+	const storage = await page.evaluate(async () => {
+		const out = {};
+		const { Machine, isMachineError } = await import("/index.mjs");
+		const errorOf = async (promise) => {
+			try {
+				await promise;
+				return null;
+			} catch (error) {
+				return {
+					machine: isMachineError(error),
+					code: error?.code ?? null,
+					message: String(error?.message ?? error),
+					hint: error?.hint ?? null,
+				};
+			}
+		};
+		const databases = async () =>
+			typeof indexedDB.databases === "function"
+				? (await indexedDB.databases()).map((entry) => entry.name ?? "")
+				: [];
+
+		const vm = await Machine.boot({ storage: { name: "web-store" } });
+		out.info = vm.info;
+		out.write = await vm.exec("sh", ["-c", "echo persist-1 > /data/note.txt"]);
+		out.read = await vm.exec("cat /data/note.txt");
+		out.sameTabLock = await errorOf(Machine.boot({ storage: { name: "web-store" } }));
+		out.metaWhileRunning = localStorage.getItem("nocket:storage:web-store");
+		out.databasesWhileRunning = await databases();
+		await vm.stop();
+
+		out.mismatch = await errorOf(
+			Machine.boot({ template: { path: "/tmp/nope.erofs" }, storage: { name: "web-store" } }),
+		);
+
+		const resumed = await Machine.boot({ storage: { name: "web-store" } });
+		out.resumedTemplate = resumed.info.template;
+		out.resumedRead = await resumed.exec("cat /data/note.txt");
+		await resumed.exec("sh", ["-c", "echo persist-2 >> /data/note.txt"]);
+		await resumed.stop();
+
+		const snapVm = await Machine.boot({ storage: { name: "snap-store" } });
+		await snapVm.exec("sh", ["-c", "echo snap > /data/snap.txt"]);
+		const snap = await snapVm.snapshot();
+		out.snapState = snapVm.state;
+		await snapVm.restore(snap);
+		out.snapRead = await snapVm.exec("cat /data/snap.txt");
+		await snapVm.stop();
+
+		const persistVm = await Machine.boot({ template: "@nocket/base", storage: "persist" });
+		out.persist = { storage: persistVm.info.storage, template: persistVm.info.template };
+		await persistVm.exec("sh", ["-c", "echo base-persist > /data/base.txt"]);
+		await persistVm.stop();
+		const persistResume = await Machine.boot({ storage: "persist" });
+		out.persistResume = {
+			storage: persistResume.info.storage,
+			template: persistResume.info.template,
+			file: await persistResume.exec("cat /data/base.txt"),
+		};
+		await persistResume.stop();
+
+		localStorage.setItem("nocket:storage:corrupt", "{not json");
+		out.corrupt = await errorOf(Machine.boot({ storage: { name: "corrupt" } }));
+
+		localStorage.setItem(
+			"nocket:storage:invalid",
+			JSON.stringify({
+				version: 1,
+				name: "invalid",
+				base: "alpine",
+				template: "@nocket/base",
+				createdAt: new Date().toISOString(),
+			}),
+		);
+		out.invalid = await errorOf(Machine.boot({ storage: { name: "invalid" } }));
+
+		localStorage.setItem(
+			"nocket:storage:missing",
+			JSON.stringify({
+				version: 1,
+				name: "missing",
+				base: "base",
+				template: "@nocket/base",
+				createdAt: new Date().toISOString(),
+			}),
+		);
+		out.missing = await errorOf(Machine.boot({ storage: { name: "missing" } }));
+
+		await new Promise((resolve, reject) => {
+			const request = indexedDB.open("kwdisk:nocket.orphan-v1", 1);
+			request.onupgradeneeded = () => {
+				request.result.createObjectStore("blocks");
+				request.result.createObjectStore("meta");
+			};
+			request.onsuccess = () => {
+				request.result.close();
+				resolve();
+			};
+			request.onerror = () => reject(request.error);
+		});
+		out.orphan = await errorOf(Machine.boot({ storage: { name: "orphan" } }));
+
+		// A storage whose IndexedDB writes fail must not silently fall back to an
+		// in-memory disk: the engine logs a fallback and the runtime turns it into
+		// E_STORAGE, stops the kernel and deletes the partial database.
+		const originalPut = IDBObjectStore.prototype.put;
+		IDBObjectStore.prototype.put = function (...args) {
+			if (this.transaction?.db?.name === "kwdisk:nocket.fallback-v1") {
+				throw new DOMException("simulated quota failure", "QuotaExceededError");
+			}
+			return originalPut.apply(this, args);
+		};
+		try {
+			out.fallback = await errorOf(Machine.boot({ storage: { name: "fallback" } }));
+			const afterFailure = await databases();
+			out.fallbackLeftovers = {
+				meta: localStorage.getItem("nocket:storage:fallback"),
+				db: afterFailure.includes("kwdisk:nocket.fallback-v1"),
+			};
+		} finally {
+			IDBObjectStore.prototype.put = originalPut;
+		}
+		const fallbackVm = await Machine.boot({ storage: { name: "fallback" } });
+		try {
+			await fallbackVm.exec("sh", ["-c", "echo recovered > /data/recovered.txt"]);
+			out.fallbackRecovered = (await fallbackVm.exec("cat /data/recovered.txt")).stdout;
+		} finally {
+			await fallbackVm.stop();
+		}
+		return out;
+	});
+
+	assert.equal(storage.info.storage, "web-store");
+	assert.equal(storage.info.template, "@nocket/base");
+	assert.equal(storage.info.supports.storage, true);
+	assert.equal(storage.write.exitCode, 0);
+	assert.equal(storage.read.stdout, "persist-1\n");
+	assert.equal(storage.sameTabLock.machine, true);
+	assert.equal(storage.sameTabLock.code, "E_STORAGE");
+	assert.match(storage.sameTabLock.message, /in use by another tab or machine/);
+	const storedMetadata = JSON.parse(storage.metaWhileRunning ?? "null");
+	assert.equal(storedMetadata.version, 1);
+	assert.equal(storedMetadata.name, "web-store");
+	assert.equal(storedMetadata.base, "base");
+	assert.equal(storedMetadata.template, "@nocket/base");
+	assert.ok(storage.databasesWhileRunning.includes("kwdisk:nocket.web-store-v1"));
+	assert.equal(storage.mismatch.machine, true);
+	assert.equal(storage.mismatch.code, "E_STORAGE");
+	assert.match(storage.mismatch.message, /belongs to @nocket\/base, not custom/);
+	assert.equal(storage.resumedTemplate, "@nocket/base");
+	assert.equal(storage.resumedRead.stdout, "persist-1\n");
+	assert.equal(storage.snapState, "stopped");
+	assert.equal(storage.snapRead.exitCode, 0);
+	assert.equal(storage.snapRead.stdout, "snap\n");
+	assert.deepEqual(storage.persist, { storage: "base", template: "@nocket/base" });
+	assert.equal(storage.persistResume.storage, "base");
+	assert.equal(storage.persistResume.template, "@nocket/base");
+	assert.equal(storage.persistResume.file.stdout, "base-persist\n");
+	assert.equal(storage.corrupt.code, "E_STORAGE");
+	assert.match(storage.corrupt.message, /corrupt/);
+	assert.equal(storage.invalid.code, "E_STORAGE");
+	assert.match(storage.invalid.message, /invalid/);
+	assert.equal(storage.missing.code, "E_STORAGE");
+	assert.match(storage.missing.message, /missing its disk/);
+	assert.equal(storage.orphan.code, "E_STORAGE");
+	assert.match(storage.orphan.message, /has a disk but no metadata/);
+	assert.equal(storage.fallback.machine, true);
+	assert.equal(storage.fallback.code, "E_STORAGE");
+	assert.match(storage.fallback.message, /cannot open storage "fallback"/);
+	assert.match(storage.fallback.message, /QuotaExceededError/);
+	assert.deepEqual(storage.fallbackLeftovers, { meta: null, db: false });
+	assert.equal(storage.fallbackRecovered, "recovered\n");
+
+	// -----------------------------------------------------------------------
+	// Alpine in the browser: bundled image + persistent root overlay
+	// -----------------------------------------------------------------------
+	const alpine = await page.evaluate(async () => {
+		const out = {};
+		const { Machine } = await import("/index.mjs");
+		const vm = await Machine.boot({
+			template: "@nocket/alpine",
+			storage: { name: "alpine-store" },
+		});
+		try {
+			out.info = vm.info;
+			out.os = await vm.exec("cat /etc/os-release");
+			out.apk = await vm.exec("apk", ["--version"]);
+			out.write = await vm.exec("sh", ["-c", "echo alpine-keep > /home/user/keep.txt"]);
+			out.read = await vm.exec("cat", ["/home/user/keep.txt"]);
+		} finally {
+			await vm.stop();
+		}
+		return out;
+	});
+
+	assert.equal(alpine.info.template, "@nocket/alpine");
+	assert.equal(alpine.info.storage, "alpine-store");
+	assert.equal(alpine.info.supports.storage, true);
+	assert.equal(alpine.os.exitCode, 0);
+	assert.match(alpine.os.stdout, /ID=alpine/);
+	assert.match(alpine.os.stdout, /Alpine Linux/);
+	assert.equal(alpine.apk.exitCode, 0);
+	assert.ok(alpine.apk.stdout.length > 0);
+	assert.equal(alpine.write.exitCode, 0);
+	assert.equal(alpine.read.stdout, "alpine-keep\n");
+
+	// -----------------------------------------------------------------------
+	// Reload: both storages survive a full page reload
+	// -----------------------------------------------------------------------
+	await page.reload();
+	const reload = await page.evaluate(async () => {
+		const out = {};
+		const { Machine } = await import("/index.mjs");
+		const base = await Machine.boot({ storage: { name: "web-store" } });
+		try {
+			out.template = base.info.template;
+			out.note = await base.exec("cat /data/note.txt");
+		} finally {
+			await base.stop();
+		}
+		const alpineVm = await Machine.boot({ storage: { name: "alpine-store" } });
+		try {
+			out.alpineTemplate = alpineVm.info.template;
+			out.alpineKeep = await alpineVm.exec("cat", ["/home/user/keep.txt"]);
+		} finally {
+			await alpineVm.stop();
+		}
+		return out;
+	});
+	assert.equal(reload.template, "@nocket/base");
+	assert.equal(reload.note.stdout, "persist-1\npersist-2\n");
+	assert.equal(reload.alpineTemplate, "@nocket/alpine");
+	assert.equal(reload.alpineKeep.stdout, "alpine-keep\n");
+
+	// -----------------------------------------------------------------------
+	// Cross-tab lock: a second tab cannot open a held storage
+	// -----------------------------------------------------------------------
+	const held = await page.evaluate(async () => {
+		const { Machine } = await import("/index.mjs");
+		const vm = await Machine.boot({ storage: { name: "tab-store" } });
+		window.__tabMachine = vm;
+		await vm.exec("sh", ["-c", "echo tab > /data/tab.txt"]);
+		return vm.info.storage;
+	});
+	assert.equal(held, "tab-store");
+	const page2 = await context.newPage();
+	watchPage(page2, "page2");
+	await page2.goto(baseUrl);
+	const locked = await page2.evaluate(async () => {
+		const { Machine, isMachineError } = await import("/index.mjs");
+		try {
+			await Machine.boot({ storage: { name: "tab-store" } });
+			return null;
+		} catch (error) {
+			return {
+				machine: isMachineError(error),
+				code: error?.code ?? null,
+				message: String(error?.message ?? error),
+			};
+		}
+	});
+	assert.equal(locked.machine, true);
+	assert.equal(locked.code, "E_STORAGE");
+	assert.match(locked.message, /in use by another tab or machine/);
+	await page.evaluate(async () => {
+		await window.__tabMachine.stop();
+		delete window.__tabMachine;
+	});
+	const released = await page2.evaluate(async () => {
+		const { Machine } = await import("/index.mjs");
+		const vm = await Machine.boot({ storage: { name: "tab-store" } });
+		try {
+			return { template: vm.info.template, file: (await vm.exec("cat /data/tab.txt")).stdout };
+		} finally {
+			await vm.stop();
+		}
+	});
+	assert.equal(released.template, "@nocket/base");
+	assert.equal(released.file, "tab\n");
+	await page2.close();
+
+	// -----------------------------------------------------------------------
+	// A missing Alpine image maps to E_TEMPLATE with an actionable hint
+	// -----------------------------------------------------------------------
+	await page.route(
+		"**/alpine.erofs",
+		(route) => route.fulfill({ status: 200, contentType: "application/octet-stream", body: "" }),
+		{ times: 1 },
+	);
+	const missingAlpine = await page.evaluate(async () => {
+		const { Machine, isMachineError } = await import("/index.mjs");
+		let failure = null;
+		try {
+			await Machine.boot({ template: "@nocket/alpine", storage: { name: "failed-store" } });
+		} catch (error) {
+			failure = {
+				machine: isMachineError(error),
+				code: error?.code ?? null,
+				message: String(error?.message ?? error),
+				hint: error?.hint ?? null,
+			};
+		}
+		const dbs =
+			typeof indexedDB.databases === "function"
+				? (await indexedDB.databases()).map((entry) => entry.name ?? "")
+				: [];
+		const leftovers = {
+			meta: localStorage.getItem("nocket:storage:failed-store"),
+			db: dbs.includes("kwdisk:nocket.failed-store-v1"),
+		};
+		// A failed first boot leaves no metadata or IndexedDB database behind.
+		const base = await Machine.boot({ storage: { name: "failed-store" } });
+		try {
+			await base.exec("sh", ["-c", "echo clean > /data/clean.txt"]);
+			return {
+				failure,
+				leftovers,
+				recovered: (await base.exec("cat /data/clean.txt")).stdout,
+			};
+		} finally {
+			await base.stop();
+		}
+	});
+	const failure = missingAlpine.failure;
+	assert.ok(failure !== null);
+	assert.equal(failure.machine, true);
+	assert.equal(failure.code, "E_TEMPLATE");
+	assert.match(failure.message, /distro image/);
+	assert.match(failure.message, /does not support Range requests/);
+	assert.match(failure.hint ?? "", /Range/);
+	assert.deepEqual(missingAlpine.leftovers, { meta: null, db: false });
+	assert.equal(missingAlpine.recovered, "clean\n");
 
 	assert.deepEqual(pageErrors, [], `browser reported errors: ${pageErrors.join(" | ")}`);
 	console.log(
@@ -313,6 +731,8 @@ try {
 			version: results.info.version,
 			engine: results.info.engine,
 			snapshotBytes: results.snapshot.bytes,
+			storage: storage.resumedRead.stdout.trim(),
+			alpine: alpine.info.template,
 		}),
 	);
 } catch (error) {

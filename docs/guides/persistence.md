@@ -5,9 +5,10 @@ and should not be confused.
 
 ## Named storage (a disk that survives stop/start)
 
-A storage is a sparse 4 GiB ext4 data disk created from the engine bundle. It
-lives under `<cache>/storage/` (`NOCKET_CACHE_DIR`, else
-`$XDG_CACHE_HOME/nocket`, else `~/.cache/nocket`):
+On Node.js, a storage is a sparse 4 GiB ext4 data disk created from the engine
+bundle. It lives under `<cache>/storage/` (`NOCKET_CACHE_DIR`, else
+`$XDG_CACHE_HOME/nocket`, else `~/.cache/nocket`). Browser storage uses
+IndexedDB instead; see [Browser storage](#browser-storage-nocketweb) below.
 
 ```
 <cache>/storage/<name>.img    the data disk
@@ -85,6 +86,8 @@ await vm.restore(snap); // vm.state is "running" again
 
 ## What to back up
 
+On Node.js (browser storages are origin-scoped and have no files to back up):
+
 | You want to preserve                            | Back up                                                                                                                                   | Notes                                                                                                                                                                                                    |
 | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | An agent/user workspace machine across restarts | `<cache>/storage/<name>.img` **and** `<cache>/storage/<name>.json`                                                                        | Stop the machine first so the disk is consistent. Keep them together; never copy the lock file. Restoring on another host needs the same engine/template, and named storage resumes the stored template. |
@@ -94,3 +97,33 @@ await vm.restore(snap); // vm.state is "running" again
 
 A custom distro storage (`template: { url }` or `{ path }`) also needs the
 image itself backed up alongside its storage files.
+
+## Browser storage (`@nocket/web`)
+
+In the browser a named storage is an engine data disk kept in **IndexedDB**
+(`kwdisk:nocket.<name>-v1`). Metadata is stored in `localStorage` under
+`nocket:storage:<name>` as `{ version: 1, name, base, template, createdAt }`, and
+an exclusive **Web Lock** (`nocket:storage:<name>`) plus an in-tab set keep two
+machines or tabs from opening the same storage at once. The storage semantics
+match Node:
+
+- The same name rules, `storage: "persist"` base naming (`base`/`alpine`/`custom`),
+  resume-without-template behavior and base/template mismatch `E_STORAGE` errors
+  apply.
+- Metadata is validated on `inspect()`/`open()`: corrupt or invalid metadata,
+  metadata whose IndexedDB disk is missing, and an IndexedDB disk without metadata
+  are reported as `E_STORAGE` with a hint — never silently recreated.
+- A new storage's metadata is written only after the kernel booted and the
+  IndexedDB disk was initialized and verified; a failed first boot removes the
+  partial disk and leaves no metadata. If the engine cannot attach the disk
+  (private mode, quota, incompatible data), the boot fails with `E_STORAGE`
+  instead of silently falling back to memory.
+- Storage is scoped to the **browser origin** and is not shared across browsers,
+  profiles or devices. Clearing site data deletes it. There is no snapshot or
+  export helper for browser storages yet, and no filesystem path to back up.
+- Alpine's root overlay lives under `/data/distros/alpine/` on the same storage
+  disk, so files written in the guest and packages installed with `apk` (when a
+  network backend is configured) persist across page reloads with the same
+  storage name.
+- OPFS and dedicated-worker kernels are not used yet; the IndexedDB backend runs
+  inline on the page thread and works in all browsers that support Nocket JSPI.

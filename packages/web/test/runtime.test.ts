@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createNocket, isMachineError, MachineError } from "@nocket/core";
 import packageJson from "../package.json" with { type: "json" };
-import { createWebRuntime } from "../src/runtime.ts";
+import { ALPINE_IMAGE_SHA256, createWebRuntime } from "../src/runtime.ts";
 
 async function rejectsWith(promise: Promise<unknown>, code: string, pattern?: RegExp) {
 	let caught: unknown;
@@ -19,40 +19,56 @@ async function rejectsWith(promise: Promise<unknown>, code: string, pattern?: Re
 	return caught;
 }
 
-test("web runtime reports its versions, capabilities and unsupported features", async () => {
+test("web runtime reports its versions, capabilities and built-in alpine image", async () => {
 	const runtime = createWebRuntime();
 	assert.equal(runtime.name, "web");
 	assert.equal(runtime.version, packageJson.version);
 	assert.equal(runtime.engineVersion, "0.3.0-261211-8c60aa6");
 	assert.deepEqual(runtime.supports, {
-		storage: false,
+		storage: true,
 		hostEndpoints: false,
 	});
-	assert.equal(runtime.storage, undefined);
+	assert.ok(runtime.storage !== undefined);
 	assert.equal(runtime.defaultNet, undefined);
 	assert.equal(runtime.createEndpoint, undefined);
 	assert.equal(runtime.cacheDir, undefined);
-	assert.equal(await runtime.resolveDistro("alpine"), undefined);
+	const runtimeModuleUrl = new URL("../src/runtime.ts", import.meta.url);
+	assert.deepEqual(await runtime.resolveDistro("alpine"), {
+		kind: "http",
+		url: new URL("./alpine.erofs", runtimeModuleUrl).href,
+		sha256: ALPINE_IMAGE_SHA256,
+	});
 });
 
-test("web Machine rejects persistent storage with E_UNSUPPORTED before booting", async () => {
+test("web storage validates names and base/template before touching browser APIs", async () => {
+	const runtime = createWebRuntime();
+	const storage = runtime.storage;
+	assert.ok(storage !== undefined);
+	await rejectsWith(storage.inspect("../bad"), "E_OPTION", /invalid storage name/);
+	await rejectsWith(
+		storage.open("work", { base: "base", template: "@nocket/alpine" }),
+		"E_OPTION",
+		/does not match base/,
+	);
+	await rejectsWith(
+		storage.open("work", { base: "bogus" as never, template: "custom" }),
+		"E_OPTION",
+		/invalid storage base/,
+	);
+});
+
+test("web Machine reports E_UNSUPPORTED for persistent storage outside a browser", async () => {
 	const { Machine } = createNocket(createWebRuntime());
-	const persist = await rejectsWith(
+	await rejectsWith(
 		Machine.boot({ storage: "persist" }),
 		"E_UNSUPPORTED",
-		/ephemeral/,
+		/Web Locks|localStorage|IndexedDB/,
 	);
-	assert.match(persist.message, /not supported on web/);
-	await rejectsWith(Machine.boot({ storage: { name: "work" } }), "E_UNSUPPORTED");
-});
-
-test("web Machine rejects the alpine template (no hosted image) with a url hint", async () => {
-	const { Machine } = createNocket(createWebRuntime());
-	for (const template of ["@nocket/alpine", "alpine"] as const) {
-		const error = await rejectsWith(Machine.boot({ template }), "E_TEMPLATE", /alpine/);
-		assert.match(error.hint ?? "", /template: \{ url/);
-		assert.match(error.hint ?? "", /@nocket\/base/);
-	}
+	await rejectsWith(
+		Machine.boot({ storage: { name: "work" } }),
+		"E_UNSUPPORTED",
+		/Web Locks|localStorage|IndexedDB/,
+	);
 });
 
 test("web Machine explains that python-node and ffmpeg are not templates", async () => {

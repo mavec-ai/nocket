@@ -108,8 +108,8 @@ everything else an extension._
 ## 7. Architecture
 
 ```
-shells:   nocket (CLI + Node SDK)   @nocket/web (browser)   [M2+: Android · iOS · RN · Flutter]
-                     └──────────────────┬──────────────────┘
+shells:   @nocket/cli (CLI) · @nocket/node (Node SDK) · @nocket/web (browser)   [M2+: Android · iOS · RN · Flutter]
+                     └──────────────────────────┬──────────────────────────┘
 @nocket/core (TS, MIT) — universal, platform-neutral
   Machine: boot · exec · spawn · shell · fs · snapshot · restore · reset · expose · stop
   Runtime adapter interface · official templates · storage contract · network policy · error model
@@ -126,21 +126,24 @@ Only downward dependencies. `@nocket/core` imports only universal exports and ty
 
 ### 7.1 Packages (dense, not scattered)
 
-| Package         | npm name       | Responsibility                                                                                                                                         |
-| --------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `packages/core` | `@nocket/core` | Universal `Machine` implementation, error model, official templates, storage & runtime contracts, policy, fs API. Runtime dependency: `unkernel` only. |
-| `packages/cli`  | `nocket`       | Node runtime adapter (storage disks/locks, distro cache, host endpoints) + Node SDK entry + `nocket` binary (`shell`, `run`, `template`).              |
-| `packages/web`  | `@nocket/web`  | Browser runtime adapter, browser entry, self-contained browser bundle + `unkernel.wasm`.                                                               |
+| Package         | npm name       | Responsibility                                                                                                                                                              |
+| --------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/core` | `@nocket/core` | Universal `Machine` implementation, error model, official templates, storage & runtime contracts, policy, fs API. Runtime dependency: `unkernel` only.                      |
+| `packages/node` | `@nocket/node` | Node runtime adapter (storage disks/locks, distro cache, host endpoints) + Node SDK entry (`Machine`). Runtime factory and template helpers live at `@nocket/node/runtime`. |
+| `packages/cli`  | `@nocket/cli`  | `nocket` binary (`shell`, `run`, `template`): args, UI, terminal handling. Depends on `@nocket/node`; no runtime/storage/socket logic of its own.                           |
+| `packages/web`  | `@nocket/web`  | Browser runtime adapter, browser entry, self-contained browser bundle + `unkernel.wasm`.                                                                                    |
 
 Deliberately **not** created: `types`, `utils`, `config`, `templates`, `headless`,
-a separate `cli` vs `node` package, or per-adapter packages. Future shells
-(`android`, `ios`, `react-native`, `flutter`, `desktop`) arrive in M2–M4 as real,
-tested packages only.
+or per-adapter packages. The CLI is a thin package over the Node SDK because the
+unscoped name `nocket` is unavailable on npm (too similar to `nock`); keeping the
+SDK as `@nocket/node` and the binary as `@nocket/cli` gives each one a clear job
+and name. Future shells (`android`, `ios`, `react-native`, `flutter`, `desktop`)
+arrive in M2–M4 as real, tested packages only.
 
 ### 7.2 Public API
 
 ```ts
-import { Machine } from "nocket"; // Node (also "@nocket/web" in browsers)
+import { Machine } from "@nocket/node"; // Node ("@nocket/web" in browsers)
 
 const vm = await Machine.boot(); // @nocket/base shell, ephemeral, default net
 const alpine = await Machine.boot({ template: "@nocket/alpine" }); // alias "alpine" works too
@@ -220,7 +223,8 @@ Nocket ships **exactly two official templates** (single source of truth in
   the browser — or `{ path }` — Node only, validated by the Node runtime. Both are
   cold boots with no packages and `info.template === "custom"`; their storage base is
   `custom`.
-- Node template helpers (used by the CLI; canonical names and aliases accepted):
+- Node template helpers (exported from `@nocket/node/runtime` and used by
+  `@nocket/cli`; canonical names and aliases accepted):
   - `templateInstalled(name)`: `@nocket/base` → always `true`; `@nocket/alpine` → true iff
     a cached `alpine.erofs` exists under `<cache>/distros/*/`.
   - `installTemplate(name)`: `@nocket/base` no-op; `@nocket/alpine` → `fetchDistro` (downloads
@@ -388,6 +392,9 @@ Guest non-zero exits are **not** errors; they resolve with `exitCode`.
 
 ### 7.10 CLI
 
+The CLI ships as `@nocket/cli` (binary `nocket`, depending on `@nocket/node`):
+`npm install -g @nocket/cli` or `npx @nocket/cli …`.
+
 ```
 nocket                              # interactive login shell (default template @nocket/base)
 nocket run "<command>"              # one command, streams stdout/stderr, propagates exit code
@@ -455,7 +462,8 @@ it; browser usage is one module import from `dist/`.
 ```
 package.json · turbo.json · biome.json · tsconfig.base.json · .nvmrc · LICENSE
 packages/core   @nocket/core    src/ test/
-packages/cli    nocket          src/ test/
+packages/node   @nocket/node    src/ test/
+packages/cli    @nocket/cli     src/ test/
 packages/web    @nocket/web     src/ test/ scripts/
 examples/       node.mjs (after build) · web.html
 docs/           superpowers/specs · superpowers/plans
@@ -475,7 +483,8 @@ docs/           superpowers/specs · superpowers/plans
 - **M2 — Two-template refactor & storage safety (0.2.0):** only `@nocket/base` and
   `@nocket/alpine`; `E_STORAGE` with metadata, locking and resume semantics; streaming
   `run`; signal-safe interactive shell; policy SNI/Host binding; managed net backend
-  facade; fresh review fixes.
+  facade; fresh review fixes; packages split into `@nocket/node` (Node SDK + runtime)
+  and `@nocket/cli`, published on npm alongside `@nocket/core` and `@nocket/web`.
 - **M2 next — Android & browser persistence:** Kotlin library, headless WebView host
   with COOP/COEP, native socket `NetBackend` over a socket bridge, lifecycle
   snapshot/resume, IndexedDB/OPFS storage, hosted Alpine image for the browser.

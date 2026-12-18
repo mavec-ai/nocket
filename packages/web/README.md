@@ -22,6 +22,9 @@ policy and custom `NetBackend`s (re-exports `wispBackend`, `fetchRoutes`,
 host image `{ path }` references are Node features for now and are rejected with
 typed errors (`E_TEMPLATE` / `E_UNSUPPORTED`) and hints.
 
+For Node.js, use [`@nocket/node`](https://www.npmjs.com/package/@nocket/node) (SDK)
+or [`@nocket/cli`](https://www.npmjs.com/package/@nocket/cli) (the `nocket` command).
+
 Full documentation: https://github.com/mavec-ai/nocket
 
 License: MIT. `dist/unkernel.wasm` is from `unkernel` (GPL-2.0; source offer in

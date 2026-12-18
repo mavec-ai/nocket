@@ -18,13 +18,11 @@ import type {
 	Process,
 	TemplateRef,
 	Terminal,
-} from "@nocket/core";
-import { MachineError, OFFICIAL_TEMPLATES } from "@nocket/core";
-import { nodeFs } from "unkernel/node";
+} from "@nocket/node";
+import { Machine, MachineError, nodeFs, OFFICIAL_TEMPLATES } from "@nocket/node";
+import { createNodeRuntime } from "@nocket/node/runtime";
 import packageJson from "../package.json" with { type: "json" };
 import { type GlobalFlags, HELP_TEXT, parseArgs, UsageError } from "./args.ts";
-import { Machine } from "./index.ts";
-import { createNodeRuntime } from "./runtime.ts";
 import {
 	colorEnabled,
 	formatJsonResult,

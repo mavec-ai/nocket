@@ -3,7 +3,7 @@
  * access, only argv in and a Command or UsageError out.
  */
 
-import { OFFICIAL_TEMPLATES, type OfficialTemplateName, officialTemplate } from "@nocket/core";
+import { OFFICIAL_TEMPLATES, type OfficialTemplateName, officialTemplate } from "@nocket/node";
 
 export interface GlobalFlags {
 	template?: string;

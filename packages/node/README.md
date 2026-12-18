@@ -1,0 +1,38 @@
+# @nocket/node
+
+**Nocket for Node.js: a portable Linux machine in WebAssembly — SDK and runtime.**
+
+```ts
+import { Machine } from "@nocket/node";
+
+const vm = await Machine.boot({ template: "@nocket/alpine" }); // or the alias "alpine"
+await vm.exec("/etc/kw-apk-enable && sudo apk add --no-cache python3 nodejs npm");
+const { stdout } = await vm.exec("python3 -c 'print(6 * 7)'"); // "42\n"
+const snap = await vm.snapshot();
+await vm.restore(snap);
+await vm.stop();
+```
+
+Requires Node.js >= 24.20 (WebAssembly JSPI). Full Node feature set: real host
+sockets (`net: "auto"`), host folder mounts (`nodeFs`), `@nocket/alpine` download
+and verification, named persistent storage with metadata and locks, snapshots,
+and loopback `expose()` endpoints.
+
+The runtime factory and template helpers used by `@nocket/cli` (and available
+for tooling) are exported from the `@nocket/node/runtime` subpath:
+
+```ts
+import { createNodeRuntime, resolveCacheDir } from "@nocket/node/runtime";
+```
+
+There are two official templates: `@nocket/base` (alias `base`, built in) and
+`@nocket/alpine` (alias `alpine`, Alpine Linux 3.24 with apk). Install packages
+inside the machine: `/etc/kw-apk-enable` adds the community repository (npm,
+ffmpeg, …), then `sudo apk add …`.
+
+The command line tool lives in [`@nocket/cli`](https://www.npmjs.com/package/@nocket/cli).
+
+Full documentation: https://github.com/mavec-ai/nocket
+
+License: MIT. The bundled engine (`unkernel`) and Alpine image are GPL-2.0 with
+a source offer in `THIRD-PARTY.md`.

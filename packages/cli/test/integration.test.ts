@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { Machine, MachineError, type ProgressEvent } from "../src/index.ts";
+import { Machine, MachineError, type ProgressEvent } from "@nocket/node";
 
 const SRC_CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const network = process.env.NOCKET_TEST_NETWORK === "1";

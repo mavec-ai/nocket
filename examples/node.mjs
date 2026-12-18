@@ -1,6 +1,6 @@
 // Run from the repository root after building the packages:
 //   bun run build && node examples/node.mjs
-import { Machine } from "../packages/cli/dist/index.mjs";
+import { Machine } from "../packages/node/dist/index.mjs";
 
 // Zero-config default: the @nocket/base template (busybox shell), ephemeral.
 const vm = await Machine.boot();

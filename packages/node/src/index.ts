@@ -1,12 +1,14 @@
 /**
- * nocket — the Node SDK: a portable Linux machine in WebAssembly.
+ * `@nocket/node` — the Node SDK: a portable Linux machine in WebAssembly.
  *
  * ```ts
- * import { Machine } from "nocket";
+ * import { Machine } from "@nocket/node";
  * const vm = await Machine.boot();
  * const { stdout } = await vm.exec("uname -a");
  * await vm.stop();
  * ```
+ *
+ * The runtime factory and template helpers live in `@nocket/node/runtime`.
  */
 
 import type { Machine as MachineInstance } from "@nocket/core";
@@ -52,3 +54,4 @@ export type {
 } from "@nocket/core";
 export { isMachineError, MachineError, OFFICIAL_TEMPLATES, officialTemplate } from "@nocket/core";
 export { MemoryFs } from "unkernel";
+export { nodeFs } from "unkernel/node";

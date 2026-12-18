@@ -9,7 +9,7 @@ small, typed API. Install packages with `apk`, run `python3`, `node`, `npm`,
 `ffmpeg`, snapshot a machine and restore it. Everything else is an extension.
 
 ```ts
-import { Machine } from "nocket"; // Node SDK · "@nocket/web" in browsers
+import { Machine } from "@nocket/node"; // Node SDK · "@nocket/web" in browsers
 
 const vm = await Machine.boot({ template: "@nocket/alpine" }); // or the alias "alpine"
 const install = await vm.exec("/etc/kw-apk-enable && sudo apk add --no-cache python3 nodejs npm");
@@ -20,11 +20,10 @@ await vm.restore(snap); // back exactly where it stopped
 await vm.stop();
 ```
 
-> **Status — 0.2.0.** `@nocket/core`, `nocket` (Node SDK + CLI) and `@nocket/web` are
-> implemented and tested. They are packaged for release with Changesets; until
-> the first `npm publish`, build and use them from this repository (see
-> [Development](#development)). Android, iOS, React Native and Flutter shells
-> are planned for M2–M4 (see [Roadmap](#roadmap)).
+> **Status — 0.2.0.** Published on npm: `@nocket/node` (Node SDK + runtime),
+> `@nocket/cli` (the `nocket` command), `@nocket/core` and `@nocket/web` (browser
+> SDK). They are versioned in lockstep with Changesets. Android, iOS, React
+> Native and Flutter shells are planned for M2–M4 (see [Roadmap](#roadmap)).
 
 ## Why Nocket
 
@@ -48,20 +47,20 @@ await vm.stop();
 - **Clean licensing.** Our code is MIT; the pinned engine and Alpine image are
   GPL-2.0 with a source offer (see [License](#license)).
 
-## Quick start (from this repository)
+## Quick start
+
+Node >= 24.20 is required (JSPI).
 
 ```sh
-# Node >= 24.20 is required (JSPI). The repo pins 24.24.0 in .nvmrc; Bun runs the tooling.
-bun install
-bun run build
-node examples/node.mjs
+npm install @nocket/node        # Node SDK + runtime
+npm install -g @nocket/cli      # optional: the nocket command
 ```
 
 Use the SDK:
 
 ```js
 // Node (ESM)
-import { Machine } from "./packages/cli/dist/index.mjs";
+import { Machine } from "@nocket/node";
 
 const vm = await Machine.boot(); // @nocket/base shell, 512 MiB, 1 CPU, ephemeral
 console.log((await vm.exec("uname -a")).stdout);
@@ -71,21 +70,22 @@ await vm.stop();
 Or the CLI:
 
 ```sh
-node packages/cli/dist/cli.mjs run "uname -a"
-node packages/cli/dist/cli.mjs template install @nocket/alpine
-node packages/cli/dist/cli.mjs run --template alpine "cat /etc/os-release | head -1"
-node packages/cli/dist/cli.mjs --template alpine --storage work   # interactive shell (Ctrl-] quits)
+nocket run "uname -a"
+nocket template install @nocket/alpine
+nocket run --template alpine "cat /etc/os-release | head -1"
+nocket --template alpine --storage work   # interactive shell (Ctrl-] quits)
+
+# or without installing the CLI globally:
+npx @nocket/cli run "uname -a"
 ```
 
 In a browser (JSPI required: Chrome/Edge 137+, Firefox 153+, Safari 27+):
 
-```html
-<script type="module">
-	import { Machine } from "/packages/web/dist/index.mjs";
-	const vm = await Machine.boot();
-	console.log((await vm.exec("uname -s")).stdout); // Linux
-	await vm.stop();
-</script>
+```js
+import { Machine } from "@nocket/web"; // bundler, or load dist/index.mjs directly
+const vm = await Machine.boot();
+console.log((await vm.exec("uname -s")).stdout); // Linux
+await vm.stop();
 ```
 
 Serve the repository root over HTTP and open `examples/web.html` for a runnable
@@ -275,6 +275,10 @@ All API failures are `MachineError` (`isMachineError(e)`); each has `code`,
 
 ## CLI
 
+The CLI ships as [`@nocket/cli`](https://www.npmjs.com/package/@nocket/cli) (binary
+`nocket`), a thin package on top of `@nocket/node`: `npm install -g @nocket/cli`
+or `npx @nocket/cli …`.
+
 ```text
 nocket [options]                       interactive Linux shell (Ctrl-] to quit)
 nocket run [options] "<command>"       run one command, stream output, exit with its code
@@ -307,10 +311,10 @@ shell, repeatable), `--json`, `-q, --quiet`, `-h, --help`, `-v, --version`.
 
 ## Platform support
 
-| Platform               | Package                  | Engine requirement                                          | Notes                                                                                                                                                                 |
-| ---------------------- | ------------------------ | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Node.js (macOS, Linux) | `nocket`, `@nocket/core` | Node ≥ 24.20 with JSPI (tested on 24.24.0)                  | Full feature set. Windows is untested.                                                                                                                                |
-| Browsers               | `@nocket/web`            | Chrome/Edge 137+, Firefox 153+, Safari 27+ (iOS/iPadOS 27+) | `@nocket/base`, `{ url }` distro, `fs`, snapshots, `expose().fetch`. No `@nocket/alpine` download, persistent storage or `{ path }` yet (clear typed errors + hints). |
+| Platform               | Package                                       | Engine requirement                                          | Notes                                                                                                                                                                 |
+| ---------------------- | --------------------------------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node.js (macOS, Linux) | `@nocket/node`, `@nocket/cli`, `@nocket/core` | Node ≥ 24.20 with JSPI (tested on 24.24.0)                  | Full feature set. Windows is untested.                                                                                                                                |
+| Browsers               | `@nocket/web`                                 | Chrome/Edge 137+, Firefox 153+, Safari 27+ (iOS/iPadOS 27+) | `@nocket/base`, `{ url }` distro, `fs`, snapshots, `expose().fetch`. No `@nocket/alpine` download, persistent storage or `{ path }` yet (clear typed errors + hints). |
 
 Known limits inherited from the engine: no IPv6; no inbound connections except
 through `expose()`; CPU-heavy work (e.g. video transcoding) is much slower than
@@ -322,7 +326,9 @@ interpreter.
 - **M1** — core, Node SDK + CLI, web SDK, tests, docs, CI.
 - **M2 (0.2.0)** — official templates reduced to `@nocket/base` and `@nocket/alpine`;
   named storage metadata, locking and resume semantics; streaming `run` and
-  signal-safe interactive shell; hardened policy binding; fresh review fixes.
+  signal-safe interactive shell; hardened policy binding; fresh review fixes;
+  packages split into `@nocket/node` (Node SDK + runtime) and `@nocket/cli` (CLI),
+  published on npm.
 - **M2 next — Android & browser persistence:** Kotlin library, headless WebView
   host with COOP/COEP, native socket `NetBackend` over a bridge, lifecycle
   snapshot/resume, IndexedDB/OPFS storage.
@@ -335,7 +341,8 @@ interpreter.
 
 ```
 packages/core   @nocket/core   universal Machine API, errors, templates, policy, fs, storage contract
-packages/cli    nocket         Node runtime, Node SDK, nocket CLI
+packages/node   @nocket/node   Node runtime + Node SDK (Node SDK API; runtime helpers at ./runtime)
+packages/cli    @nocket/cli    nocket CLI (args, UI, shell/run/template; depends on @nocket/node)
 packages/web    @nocket/web    browser runtime, self-contained bundle + unkernel.wasm
 examples/                    node.mjs, web.html
 docs/superpowers/            design spec and implementation plan
@@ -348,9 +355,10 @@ machines) and Bun 1.3.14 for the workspace tooling.
 
 ```sh
 bun install
+bun run build            # tsdown bundles + dts (+ copies unkernel.wasm for web)
+node examples/node.mjs   # SDK smoke example (after build)
 bun run lint             # Biome
 bun run typecheck        # tsc --noEmit in every package
-bun run build            # tsdown bundles + dts (+ copies unkernel.wasm for web)
 bun run test:unit        # fast unit tests (no VM)
 bun run test:vm          # real base-shell VM tests + CLI process tests (offline)
 bun run test:integration # network: alpine template, storage resume, expose, policy, CLI template install
@@ -366,8 +374,8 @@ Notes:
   and downloads the Alpine image plus apk packages. `test:browser` needs Chrome
   (`channel: "chrome"`) or a Playwright Chromium (`NOCKET_BROWSER_CHANNEL` /
   `CHROME_PATH`).
-- Versioning is lockstep across `@nocket/core`, `nocket` and `@nocket/web` via
-  Changesets (`bun run changeset`, then `bun run version-packages`).
+- Versioning is lockstep across `@nocket/core`, `@nocket/node`, `@nocket/cli` and
+  `@nocket/web` via Changesets (`bun run changeset`, then `bun run version-packages`).
 - `NOCKET_DEBUG=1` prints stack traces in CLI error output and engine log lines
   (on Node to stderr; in browsers set `globalThis.NOCKET_DEBUG = true`).
 

@@ -9,8 +9,9 @@ contract. It depends only on the pinned `unkernel` engine SDK.
 
 Use a platform package instead of this one directly:
 
-- `nocket` — Node SDK and CLI
-- `@nocket/web` — browser bundle
+- `@nocket/node` — Node SDK and runtime
+- `@nocket/cli` — the `nocket` command line (built on `@nocket/node`)
+- `@nocket/web` — browser SDK and bundle
 
 ```ts
 import { createNocket } from "@nocket/core";

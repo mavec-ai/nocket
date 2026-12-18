@@ -8,7 +8,7 @@ import {
 	type MachineInfo,
 	type ProgressEvent,
 	type ProgressStage,
-} from "@nocket/core";
+} from "@nocket/node";
 
 export interface ColorEnv {
 	isTTY?: boolean;

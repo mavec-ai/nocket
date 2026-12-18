@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MachineError } from "../src/index.ts";
+import { MachineError } from "@nocket/node";
 import {
 	colorEnabled,
 	formatBanner,

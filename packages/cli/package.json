@@ -1,6 +1,6 @@
 {
 	"name": "@nocket/cli",
-	"version": "0.2.1",
+	"version": "0.3.0",
 	"description": "Nocket CLI: a portable Linux machine in WebAssembly from your terminal",
 	"keywords": [
 		"nocket",
@@ -42,6 +42,6 @@
 		"test:integration": "NOCKET_TEST_NETWORK=1 node --test --test-concurrency=1 test/integration.test.ts"
 	},
 	"dependencies": {
-		"@nocket/node": "^0.2.1"
+		"@nocket/node": "^0.3.0"
 	}
 }

@@ -14,9 +14,16 @@
         "typescript": "5.9.3",
       },
     },
+    "apps/demo": {
+      "name": "@nocket/demo",
+      "version": "0.0.0",
+      "dependencies": {
+        "@nocket/web": "workspace:*",
+      },
+    },
     "packages/cli": {
       "name": "@nocket/cli",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "bin": {
         "nocket": "./dist/cli.mjs",
       },
@@ -26,14 +33,14 @@
     },
     "packages/core": {
       "name": "@nocket/core",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "dependencies": {
         "unkernel": "0.3.0-261211-8c60aa6",
       },
     },
     "packages/node": {
       "name": "@nocket/node",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "dependencies": {
         "@nocket/core": "^0.2.0",
         "unkernel": "0.3.0-261211-8c60aa6",
@@ -41,9 +48,9 @@
     },
     "packages/web": {
       "name": "@nocket/web",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "dependencies": {
-        "@nocket/core": "^0.2.0",
+        "@nocket/core": "^0.3.0",
         "unkernel": "0.3.0-261211-8c60aa6",
       },
     },
@@ -114,6 +121,8 @@
     "@nocket/cli": ["@nocket/cli@workspace:packages/cli"],
 
     "@nocket/core": ["@nocket/core@workspace:packages/core"],
+
+    "@nocket/demo": ["@nocket/demo@workspace:apps/demo"],
 
     "@nocket/node": ["@nocket/node@workspace:packages/node"],
 

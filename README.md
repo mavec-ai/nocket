@@ -104,8 +104,17 @@ console.log((await vm.exec("uname -s")).stdout); // Linux
 await vm.stop();
 ```
 
-Serve the repository root over HTTP and open `examples/web.html` for a runnable
-demo (`python3 -m http.server 8000`).
+Try the persistent Alpine demo (static and Vercel-ready):
+
+```sh
+bun run build:demo   # builds @nocket/web and the static site in apps/demo/dist
+bun run demo         # serves it at http://127.0.0.1:4173/ with HTTP Range support
+```
+
+The repository root's `vercel.json` builds and serves `apps/demo/dist` when the
+repository is imported into Vercel (framework preset "Other", Root Directory at
+the repository root). See [apps/demo/README.md](apps/demo/README.md) for local
+development and the Range/MIME checks to run on a live deployment.
 
 ## API
 
@@ -377,7 +386,9 @@ through `expose()`; CPU-heavy work (e.g. video transcoding) is much slower than
 native because user code is emulated; FP/AdvSIMD floating point runs in the
 interpreter. In the browser the default Alpine image lives next to the bundle
 and needs a Range-capable static server; guest networking is off unless a
-`NetBackend` is supplied.
+`NetBackend` is supplied. The browser suites run in system Chrome plus
+Playwright Firefox 162 and WebKit 27.2 (Safari 27.2 engine) on every CI run with
+`NOCKET_BROWSER=all`; the pinned Chromium build is 161.
 
 ## Roadmap
 
@@ -403,11 +414,13 @@ packages/core   @nocket/core   universal Machine API, errors, templates, policy,
 packages/node   @nocket/node   Node runtime + Node SDK (Node SDK API; runtime helpers at ./runtime)
 packages/cli    @nocket/cli    nocket CLI (args, UI, shell/run/template; depends on @nocket/node)
 packages/web    @nocket/web    browser runtime, storage, bundle + unkernel.wasm + alpine.erofs
+apps/demo       @nocket/demo   static Vercel demo (persistent @nocket/alpine), Range preview server, browser tests
 distros/                     pinned Alpine distro image copied into @nocket/web's dist
-examples/                    node.mjs, web.html
+examples/                    node.mjs
 docs/guides/                 sandbox, persistence, network policy recipes
 docs/RELEASING.md            Changesets + npm trusted publishing
-docs/superpowers/            design spec and implementation plan
+docs/superpowers/            design spec, plans, research notes
+vercel.json                  Vercel build/output config for apps/demo/dist
 ```
 
 ## Development
@@ -417,14 +430,17 @@ machines) and Bun 1.3.14 for the workspace tooling.
 
 ```sh
 bun install
-bun run build            # tsdown bundles + dts (+ copies unkernel.wasm for web)
+bun run build            # tsdown bundles + dts (+ wasm/alpine for web; builds apps/demo)
+bun run build:demo       # build @nocket/web + the static demo only
+bun run demo             # serve apps/demo/dist with Range support (http://127.0.0.1:4173/)
 node examples/node.mjs   # SDK smoke example (after build)
 bun run lint             # Biome
 bun run typecheck        # tsc --noEmit in every package
-bun run test:unit        # fast unit tests (no VM)
+bun run test:unit        # fast unit tests (no VM), including the demo Range static server
 bun run test:vm          # real base-shell VM tests + CLI process tests (offline)
 bun run test:integration # network: alpine template, storage resume, expose, policy, CLI template install
-bun run test:browser     # Chrome via playwright-core on the built web bundle
+bun run test:browser     # web bundle browser suite (NOCKET_BROWSER selects chrome|chromium|firefox|webkit|all)
+bun run test:demo        # demo browser suite (same NOCKET_BROWSER selector)
 bun run check            # lint + typecheck + build + test:unit + test:vm
 ```
 
@@ -433,9 +449,12 @@ Notes:
 - Unit and VM tests run directly on TypeScript sources with `node --test`
   (erasable syntax only; no enums/namespaces).
 - `test:integration` sets `NOCKET_TEST_NETWORK=1`, uses an isolated temporary cache
-  and downloads the Alpine image plus apk packages. `test:browser` needs Chrome
-  (`channel: "chrome"`) or a Playwright Chromium (`NOCKET_BROWSER_CHANNEL` /
-  `CHROME_PATH`).
+  and downloads the Alpine image plus apk packages. `test:browser` and `test:demo`
+  default to system Chrome (`NOCKET_BROWSER=chrome`; `CHROME_PATH` overrides the
+  executable, or use `chromium` for Playwright's Chromium build) and accept
+  `NOCKET_BROWSER=firefox`, `webkit` or `all`. Firefox and WebKit need
+  `node node_modules/playwright-core/cli.js install firefox webkit`; CI runs all
+  three engines with `NOCKET_BROWSER=all`.
 - Versioning is lockstep across `@nocket/core`, `@nocket/node`, `@nocket/cli` and
   `@nocket/web` via Changesets; releases are published from GitHub Actions with
   npm trusted publishing (OIDC) and provenance — see

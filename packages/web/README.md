@@ -37,6 +37,10 @@ Or load the built bundle directly from your origin:
 ## Requirements
 
 WebAssembly JSPI: Chrome/Edge 137+, Firefox 153+, Safari 27+ (iOS/iPadOS 27+).
+The repository's browser suites run on every CI pass in Chrome plus Playwright
+Firefox 162 and WebKit 27.2 (Safari 27.2 engine). There is a static,
+Vercel-ready demo of persistent `@nocket/alpine` at
+[apps/demo](https://github.com/mavec-ai/nocket/tree/main/apps/demo).
 Serve the whole `dist/` directory as static files: `dist/index.mjs` (and its chunks)
 resolves `dist/unkernel.wasm` and `dist/alpine.erofs` next to itself with
 `new URL("./…", import.meta.url)`, so do not rename or split those files from the

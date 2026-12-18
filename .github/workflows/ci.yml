@@ -41,10 +41,18 @@ jobs:
       - name: VM and CLI tests
         run: bun run test:vm
 
-      - name: Browser test (Chrome)
+      - name: Install Playwright browsers (Firefox and WebKit)
+        run: node node_modules/playwright-core/cli.js install --with-deps firefox webkit
+
+      - name: Browser tests (Chrome, Firefox, WebKit)
         run: bun run test:browser
         env:
-          NOCKET_BROWSER_CHANNEL: chrome
+          NOCKET_BROWSER: all
+
+      - name: Demo browser tests (Chrome, Firefox, WebKit)
+        run: bun run test:demo
+        env:
+          NOCKET_BROWSER: all
 
       - name: Integration tests (network)
         run: bun run test:integration

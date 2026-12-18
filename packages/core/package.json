@@ -1,6 +1,6 @@
 {
 	"name": "@nocket/core",
-	"version": "0.2.0",
+	"version": "0.2.1",
 	"description": "Nocket core: universal Machine API for portable Linux machines in WebAssembly",
 	"keywords": [
 		"nocket",

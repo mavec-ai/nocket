@@ -22,6 +22,14 @@ export function createWebRuntime(): Runtime {
 			return checkSupport();
 		},
 		async createKernel(options) {
+			const distro = options.distro;
+			if (typeof distro === "string" && !/^https?:\/\//i.test(distro)) {
+				throw new MachineError(
+					"E_UNSUPPORTED",
+					"host distro image paths are not available on web",
+					{ hint: 'Pass template: { url: "https://…/image.erofs" } instead.' },
+				);
+			}
 			return (await createKernel({
 				...options,
 				log: (message: string) => {

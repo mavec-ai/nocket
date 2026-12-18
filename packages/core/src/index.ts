@@ -14,7 +14,7 @@ export type { MachineErrorCode, MachineErrorOptions } from "./errors.ts";
 export { isMachineError, MachineError } from "./errors.ts";
 export { createVmly } from "./machine.ts";
 export type { BuiltinTemplate, Recipe, RecipeStep } from "./recipes.ts";
-export { BUILTIN_TEMPLATES, getRecipe, isBuiltinTemplate } from "./recipes.ts";
+export { BUILTIN_TEMPLATES } from "./recipes.ts";
 export type {
 	Runtime,
 	RuntimeDownloadProgress,

@@ -20,6 +20,7 @@ export const Machine = vmly.Machine;
 export type Machine = MachineInstance;
 export type {
 	BootOptions,
+	BuiltinTemplate,
 	Endpoint,
 	ExecOptions,
 	ExecResult,
@@ -31,13 +32,21 @@ export type {
 	MachineErrorOptions,
 	MachineInfo,
 	MachineState,
+	NetworkPolicy,
+	NetworkPolicyRule,
 	Process,
 	ProgressEvent,
 	ProgressStage,
+	Recipe,
+	RecipeStep,
 	RunOptions,
 	ShellOptions,
 	Snapshot,
 	SpawnOptions,
+	StorageOption,
+	TemplatePathRef,
+	TemplateRef,
+	TemplateUrlRef,
 	Terminal,
 } from "@vmly/core";
 export { BUILTIN_TEMPLATES, isMachineError, MachineError } from "@vmly/core";

@@ -76,26 +76,59 @@ function normalizeCandidate(value: string | undefined): string | undefined {
 	return normalized.length > 0 ? normalized : undefined;
 }
 
-/** Compile `{ allow, deny }` to an unkernel `NetPolicy`. Invalid input throws `E_OPTION`. */
+/**
+ * Compile `{ allow, deny }` to an unkernel `NetPolicy`.
+ *
+ * Security: when an allow rule is satisfied by the sniffed name (TLS SNI or
+ * HTTP Host), the verdict redirects the connection to that name, so the inner
+ * backend connects to the authorized host instead of a guest-chosen IP. A
+ * guest cannot reach an arbitrary IP by forging an allowed SNI/Host. Matches
+ * on the last resolved DNS name or on an explicit IP are already bound to the
+ * destination the backend resolved or was given. Deny-only rules are a filter
+ * on visible names/DNS, not a complete egress boundary (use `allow` for that).
+ *
+ * Invalid input (including unknown fields) throws `E_OPTION`.
+ */
 export function compilePolicy(rule: NetworkPolicyRule): NetPolicy {
 	if (rule === null || typeof rule !== "object" || Array.isArray(rule)) {
 		throw new MachineError("E_OPTION", "network policy must be an object or a function", {
 			hint: 'Pass policy: { allow: ["example.com"] } or a (info) => boolean function.',
 		});
 	}
+	const unknownFields = Object.keys(rule).filter((key) => key !== "allow" && key !== "deny");
+	if (unknownFields.length > 0) {
+		throw new MachineError("E_OPTION", `unknown policy field(s): ${unknownFields.join(", ")}`, {
+			hint: 'A policy rule only accepts "allow" and "deny" arrays.',
+		});
+	}
 	const allow = rule.allow === undefined ? undefined : compilePatterns(rule.allow, "allow");
 	const deny = rule.deny === undefined ? undefined : compilePatterns(rule.deny, "deny");
 	return (info: NetPolicyInfo): NetPolicyVerdict => {
-		const candidates = [info.name, info.dnsName, info.host]
-			.map(normalizeCandidate)
-			.filter((value): value is string => value !== undefined);
-		if (deny !== undefined && candidates.some((c) => deny.some((p) => matches(c, p)))) {
+		const name = normalizeCandidate(info.name);
+		const dnsName = normalizeCandidate(info.dnsName);
+		const host = normalizeCandidate(info.host);
+		const denied =
+			deny !== undefined &&
+			((name !== undefined && deny.some((p) => matches(name, p))) ||
+				(dnsName !== undefined && deny.some((p) => matches(dnsName, p))) ||
+				(host !== undefined && deny.some((p) => matches(host, p))));
+		if (denied) {
 			return false;
 		}
 		if (allow === undefined) {
 			return true;
 		}
-		return candidates.some((c) => allow.some((p) => matches(c, p)));
+		if (name !== undefined && allow.some((p) => matches(name, p))) {
+			// Bind the connection to the authorized name, not the guest's IP.
+			return { host: name };
+		}
+		if (dnsName !== undefined && allow.some((p) => matches(dnsName, p))) {
+			return true;
+		}
+		if (host !== undefined && allow.some((p) => matches(host, p))) {
+			return true;
+		}
+		return false;
 	};
 }
 

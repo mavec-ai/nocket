@@ -246,7 +246,11 @@ test("network modes select the backend and are reflected in info", async () => {
 	};
 	const custom = new FakeRuntime();
 	const vmCustom = await bootWith(custom, { net: customBackend });
-	assert.equal(custom.createKernelOptions[0]?.net, customBackend);
+	const customNet = custom.createKernelOptions[0]?.net;
+	assert.ok(
+		customNet !== undefined && customNet !== customBackend,
+		"custom backends are wrapped in a managed facade",
+	);
 	assert.equal(vmCustom.info.network, "custom");
 
 	const web = new FakeRuntime({ noDefaultNet: true });
@@ -726,4 +730,149 @@ test("recipe template (persist): install failure stops the kernel and maps to E_
 	const kernel = runtime.kernels[0] as FakeKernel;
 	assert.equal(kernel.stopCalls >= 1, true);
 	assert.equal(kernel.markerTemplates, undefined);
+});
+
+test("boot() rejects unknown options, storage extras and policy typos", async () => {
+	const cases: { options: unknown; code: string; pattern: RegExp }[] = [
+		{
+			options: { memryMiB: 1024 },
+			code: "E_OPTION",
+			pattern: /unknown boot option\(s\): memryMiB/,
+		},
+		{
+			options: { storage: { name: "work", size: 1 } },
+			code: "E_OPTION",
+			pattern: /unknown storage field/,
+		},
+		{
+			options: { policy: { allows: ["example.com"] } },
+			code: "E_OPTION",
+			pattern: /unknown policy field/,
+		},
+	];
+	for (const entry of cases) {
+		const runtime = new FakeRuntime();
+		await rejectsWith(bootWith(runtime, entry.options as BootOptions), entry.code, entry.pattern);
+		assert.equal(runtime.checkSupportCalls, 0);
+	}
+});
+
+test("boot() survives an onProgress listener that throws", async () => {
+	const runtime = new FakeRuntime();
+	let calls = 0;
+	const vm = await bootWith(runtime, {
+		onProgress: () => {
+			calls++;
+			throw new Error("listener boom");
+		},
+	});
+	assert.ok(calls >= 4, "every stage was still emitted");
+	assert.equal(vm.state, "running");
+	assert.equal(runtime.kernels[0]?.exitedSettled, false);
+	await vm.stop();
+});
+
+test("boot() aborts while resolving the distro image", async () => {
+	const runtime = new FakeRuntime({
+		distro: (signal?: AbortSignal) =>
+			new Promise((_resolve, reject) => {
+				signal?.addEventListener(
+					"abort",
+					() => reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+					{ once: true },
+				);
+			}),
+	});
+	const controller = new AbortController();
+	const pending = bootWith(runtime, { template: "alpine", signal: controller.signal });
+	setTimeout(() => controller.abort(), 15);
+	await rejectsWith(pending, "E_ABORTED");
+	assert.equal(runtime.createKernelOptions.length, 0);
+});
+
+test("ephemeral recipe builds use the configured net backend and policy", async () => {
+	const innerLookups: string[] = [];
+	const inner: NetBackend = {
+		connect: () => {
+			throw new Error("not used");
+		},
+		lookup(name) {
+			innerLookups.push(name);
+			return Promise.resolve(["203.0.113.5"]);
+		},
+	};
+	// No default network: the custom backend must be used for the build.
+	const runtime = new FakeRuntime({ noDefaultNet: true });
+	const vm = await bootWith(runtime, { template: "python-node", net: inner });
+	try {
+		assert.equal(runtime.createKernelOptions.length, 2);
+		const builderNet = runtime.createKernelOptions[0]?.net as NetBackend | undefined;
+		const finalNet = runtime.createKernelOptions[1]?.net as NetBackend | undefined;
+		assert.ok(
+			builderNet !== undefined && builderNet !== inner,
+			"builder gets a managed facade of the user's backend",
+		);
+		assert.ok(finalNet !== undefined && finalNet !== builderNet);
+		assert.deepEqual(await builderNet.lookup("example.com"), ["203.0.113.5"]);
+		assert.deepEqual(innerLookups, ["example.com"]);
+		builderNet.close?.();
+		assert.deepEqual(await finalNet.lookup("example.org"), ["203.0.113.5"]);
+	} finally {
+		await vm.stop();
+	}
+
+	// The policy wraps the builder's network as well.
+	const policyRuntime = new FakeRuntime();
+	const events: ProgressEvent[] = [];
+	const policyVm = await bootWith(policyRuntime, {
+		template: "python-node",
+		policy: { allow: ["example.com"] },
+		onProgress: (event) => events.push(event),
+	});
+	try {
+		const rawDefault = policyRuntime.defaultBackends[0];
+		const builderNet = policyRuntime.createKernelOptions[0]?.net;
+		assert.ok(
+			builderNet !== undefined && builderNet !== rawDefault,
+			"builder net must be policy-wrapped",
+		);
+	} finally {
+		await policyVm.stop();
+	}
+});
+
+test("packet: a user-supplied backend is not closed by the kernel and survives restore/reset", async () => {
+	let closedCount = 0;
+	const lookups: string[] = [];
+	const backend: NetBackend = {
+		connect() {
+			throw new Error("not used");
+		},
+		lookup(name) {
+			lookups.push(name);
+			return Promise.resolve(["203.0.113.5"]);
+		},
+		close() {
+			closedCount++;
+		},
+	};
+	const runtime = new FakeRuntime();
+	const vm = await bootWith(runtime, { template: "alpine", net: backend });
+	const net1 = runtime.createKernelOptions[0]?.net as NetBackend;
+	assert.ok(net1 !== backend);
+	// Simulate the engine closing the network when the kernel exits.
+	net1.close?.();
+	assert.equal(closedCount, 0, "the user's backend must stay open");
+	const snap = await vm.snapshot();
+	await vm.restore(snap);
+	const net2 = runtime.createKernelOptions[1]?.net as NetBackend;
+	assert.ok(net2 !== net1 && net2 !== undefined);
+	assert.deepEqual(await net2.lookup("after-restore.example"), ["203.0.113.5"]);
+	await vm.reset();
+	const net3 = runtime.createKernelOptions[2]?.net as NetBackend;
+	assert.ok(net3 !== net2 && net3 !== undefined);
+	assert.deepEqual(await net3.lookup("after-reset.example"), ["203.0.113.5"]);
+	assert.deepEqual(lookups, ["after-restore.example", "after-reset.example"]);
+	assert.equal(closedCount, 0);
+	await vm.stop();
 });

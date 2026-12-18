@@ -146,3 +146,37 @@ test("fs methods accept plain mounted trees", async () => {
 	assert.equal(await fs.readText("/data/a.txt"), "A");
 	await expectCode(() => fs.read("/data/b.txt"), "E_NOT_FOUND");
 });
+
+test("fs.write rejects invalid data before touching the filesystem", async () => {
+	const { mounts } = normalizeMounts(undefined);
+	const fs = createFsApi(mounts);
+	await expectCode(
+		() => fs.write("/work/file.txt", 42 as never),
+		"E_OPTION",
+		/string or Uint8Array/,
+	);
+	await expectCode(() => fs.write("/work/file.txt", null as never), "E_OPTION");
+	await expectCode(() => fs.readText("/work/file.txt"), "E_NOT_FOUND");
+});
+
+test("read-only filesystems include a hint", async () => {
+	const readOnly: Fs = {
+		getattr(path) {
+			if (path === "/") return { type: "dir", mode: 0o555 };
+			if (path === "/x.txt") return { type: "file", size: 1 };
+			throw Object.assign(new Error("nope"), { code: "ENOENT" });
+		},
+		readdir: () => [{ name: "x.txt", type: "file" }],
+		open: () => ({ read: () => new Uint8Array([65]) }),
+	};
+	const { mounts } = normalizeMounts({ "/ro": readOnly });
+	const fs = createFsApi(mounts);
+	await fs.write("/ro/x.txt", "B").then(
+		() => assert.fail("expected rejection"),
+		(err: unknown) => {
+			assert.ok(err instanceof MachineError);
+			assert.equal(err.code, "E_IO");
+			assert.match(err.hint ?? "", /does not allow/);
+		},
+	);
+});

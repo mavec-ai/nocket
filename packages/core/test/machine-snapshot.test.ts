@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BootError, type CreateKernelOptions } from "unkernel";
 import { createVmly, MachineError, type ProgressEvent } from "../src/index.ts";
+import { STOP_GRACE_MS } from "../src/machine.ts";
 import { getRecipe } from "../src/recipes.ts";
 import { recipeCacheKey } from "../src/template.ts";
 import {
@@ -252,4 +253,48 @@ test("fake kernel snapshot helper produces decodable bytes", () => {
 	assert.ok(bytes.byteLength > 0);
 	const snap = makeFakeSnapshot();
 	assert.equal(snap.version, 1);
+});
+
+test("restore() waits for an in-flight stop() instead of racing it", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const runtime = new FakeRuntime();
+	const { Machine } = createVmly(runtime);
+	const vm = await Machine.boot();
+	const snap = await vm.snapshot();
+	await vm.restore(snap);
+	assert.equal(runtime.kernels.length, 2);
+	const k1 = runtime.kernels[1] as FakeKernel;
+	k1.execOnPoweroff = false;
+	const stopPromise = vm.stop();
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	const restorePromise = vm.restore(snap);
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	assert.equal(runtime.kernels.length, 2, "restore must wait until stop finishes");
+	t.mock.timers.tick(STOP_GRACE_MS);
+	await stopPromise;
+	await restorePromise;
+	assert.equal(runtime.kernels.length, 3);
+	assert.equal(k1.stopCalls, 1);
+	assert.equal(vm.state, "running");
+	await vm.stop();
+});
+
+test("reset() during an in-flight stop() runs after it, not over it", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const runtime = new FakeRuntime();
+	const { Machine } = createVmly(runtime);
+	const vm = await Machine.boot();
+	const k0 = runtime.kernels[0] as FakeKernel;
+	k0.execOnPoweroff = false;
+	const stopPromise = vm.stop();
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	const resetPromise = vm.reset();
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	assert.equal(runtime.kernels.length, 1);
+	t.mock.timers.tick(STOP_GRACE_MS);
+	await Promise.all([stopPromise, resetPromise]);
+	assert.equal(runtime.kernels.length, 2);
+	assert.equal(k0.stopCalls, 1);
+	assert.equal(vm.state, "running");
+	await vm.stop();
 });

@@ -91,6 +91,23 @@ test("exec validates commands and options", async () => {
 	await rejectsWith(vm.exec("ls", ["-l"], { nope: true } as never), "E_OPTION", /unknown option/);
 	await rejectsWith(vm.exec("ls", undefined as never, {} as never), "E_OPTION", /third argument/);
 	await rejectsWith(vm.exec("ls", "bad" as never), "E_OPTION", /options must be an object/);
+	await rejectsWith(vm.exec("ls", ["-l"], { cwd: "/work\0x" }), "E_OPTION", /NUL/);
+	await rejectsWith(vm.exec("ls", ["-l"], { env: { A: "bad\0" } }), "E_OPTION", /env/);
+	await rejectsWith(vm.exec("ls", ["-l"], { env: { "A=B": "1" } }), "E_OPTION", /env/);
+});
+
+test("exec with an already aborted signal never starts the program", async () => {
+	const { runtime, Machine } = machineWith();
+	const vm = await Machine.boot();
+	const kernel = runtime.kernels[0] as FakeKernel;
+	const controller = new AbortController();
+	controller.abort();
+	await rejectsWith(vm.exec("echo", ["hi"], { signal: controller.signal }), "E_ABORTED");
+	assert.equal(
+		kernel.execCalls.length,
+		0,
+		"no guest program may be spawned for a pre-aborted signal",
+	);
 });
 
 test("exec maps kernel errors to typed MachineErrors", async () => {
@@ -340,6 +357,9 @@ test("shell validates options and maps spawn errors", async () => {
 	await rejectsWith(vm.shell({ cols: 0 }), "E_OPTION", /cols/);
 	await rejectsWith(vm.shell({ rows: 1.5 }), "E_OPTION", /rows/);
 	await rejectsWith(vm.shell({ term: "" }), "E_OPTION", /term/);
+	await rejectsWith(vm.shell({ term: "x".repeat(65) }), "E_OPTION", /term/);
+	await rejectsWith(vm.shell({ term: "caf\u00e9" }), "E_OPTION", /term/);
+	await rejectsWith(vm.shell({ cwd: "/work\0" }), "E_OPTION", /NUL/);
 	await rejectsWith(vm.shell({ bogus: 1 } as never), "E_OPTION", /unknown option/);
 	await rejectsWith(vm.shell("bad" as never), "E_OPTION");
 
@@ -347,6 +367,47 @@ test("shell validates options and maps spawn errors", async () => {
 		throw new PtyError("ETIMEDOUT", "no kwtty");
 	};
 	await rejectsWith(vm.shell(), "E_TIMEOUT", /did not respond/);
+
+	// Engine argument errors (RangeError) surface as E_OPTION, not E_INTERNAL.
+	const grumpy = createFakePty();
+	grumpy.kill = () => {
+		throw new RangeError("unknown signal: NOPE");
+	};
+	grumpy.resize = () => {
+		throw new RangeError("bad size");
+	};
+	kernel.spawnHandler = () => grumpy;
+	const term = await vm.shell();
+	assert.throws(
+		() => term.kill("NOPE"),
+		(error: unknown) =>
+			error instanceof MachineError &&
+			error.code === "E_OPTION" &&
+			/unknown signal/.test(error.message),
+	);
+	assert.throws(
+		() => term.resize(0, 0),
+		(error: unknown) => error instanceof MachineError && error.code === "E_OPTION",
+	);
+});
+
+test("process.kill maps engine argument errors to E_OPTION", async () => {
+	const { runtime, Machine } = machineWith();
+	const vm = await Machine.boot();
+	const kernel = runtime.kernels[0] as FakeKernel;
+	const fake = createFakeSubprocess();
+	fake.kill = () => {
+		throw new RangeError("unknown signal: NOPE");
+	};
+	kernel.spawnHandler = () => fake;
+	const proc = await vm.spawn("sleep", ["1"]);
+	assert.throws(
+		() => proc.kill("NOPE"),
+		(error: unknown) =>
+			error instanceof MachineError &&
+			error.code === "E_OPTION" &&
+			/unknown signal/.test(error.message),
+	);
 });
 
 // ---------------------------------------------------------------------------
@@ -519,4 +580,85 @@ test("stop() shares one in-flight shutdown between concurrent callers", async ()
 		kernel.execCalls.filter((call) => (call.args[1] ?? "").includes("poweroff")).length,
 		1,
 	);
+});
+
+test("expose() racing stop() yields a closed endpoint and never leaks it", async () => {
+	const runtime = new FakeRuntime();
+	let releaseEndpoint!: (endpoint: {
+		port: number;
+		url: string;
+		fetch(path?: string): Promise<Response>;
+		close(): Promise<void>;
+	}) => void;
+	let innerClosed = 0;
+	runtime.endpointFactory = () =>
+		new Promise((resolve) => {
+			releaseEndpoint = resolve;
+		});
+	const { Machine } = createVmly(runtime);
+	const vm = await Machine.boot();
+	const exposePromise = vm.expose(3000);
+	const stopPromise = vm.stop();
+	await tick();
+	releaseEndpoint({
+		port: 3000,
+		url: "http://127.0.0.1:1",
+		fetch: async () => new Response("x"),
+		close: async () => {
+			innerClosed++;
+		},
+	});
+	const endpoint = await exposePromise;
+	await stopPromise;
+	assert.equal(innerClosed, 1, "stop closes the endpoint created by the racing expose");
+	await rejectsWith(endpoint.fetch("/"), "E_OPTION", /closed/);
+	assert.equal(vm.state, "stopped");
+});
+
+test("expose() rejects and closes the endpoint when the guest exits during creation", async () => {
+	const runtime = new FakeRuntime();
+	let releaseEndpoint!: (endpoint: {
+		port: number;
+		url: string;
+		fetch(path?: string): Promise<Response>;
+		close(): Promise<void>;
+	}) => void;
+	let innerClosed = 0;
+	runtime.endpointFactory = () =>
+		new Promise((resolve) => {
+			releaseEndpoint = resolve;
+		});
+	const { Machine } = createVmly(runtime);
+	const vm = await Machine.boot();
+	const kernel = runtime.kernels[0] as FakeKernel;
+	const exposePromise = vm.expose(3000);
+	await tick();
+	kernel.exit("halt");
+	await tick();
+	releaseEndpoint({
+		port: 3000,
+		url: "http://127.0.0.1:1",
+		fetch: async () => new Response("x"),
+		close: async () => {
+			innerClosed++;
+		},
+	});
+	await rejectsWith(exposePromise, "E_OPTION", /machine is stopped/);
+	assert.equal(innerClosed, 1);
+});
+
+test("concurrent reset() calls are serialized and never leak kernels", async () => {
+	const runtime = new FakeRuntime();
+	const { Machine } = createVmly(runtime);
+	const vm = await Machine.boot();
+	await Promise.all([vm.reset(), vm.reset()]);
+	assert.equal(runtime.kernels.length, 3);
+	const [k0, k1, k2] = runtime.kernels as [FakeKernel, FakeKernel, FakeKernel];
+	assert.equal(k0.stopCalls, 1);
+	assert.equal(k1.stopCalls, 1);
+	assert.equal(k2.exitedSettled, false);
+	assert.equal(k2.stopCalls, 0);
+	assert.equal(vm.state, "running");
+	assert.deepEqual(vm.info.state, "running");
+	await vm.stop();
 });

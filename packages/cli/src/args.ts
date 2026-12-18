@@ -3,7 +3,7 @@
  * access, only argv in and a Command or UsageError out.
  */
 
-import { BUILTIN_TEMPLATES, isBuiltinTemplate } from "@vmly/core";
+import { BUILTIN_TEMPLATES } from "@vmly/core";
 
 export interface GlobalFlags {
 	template?: string;
@@ -367,7 +367,7 @@ export function parseArgs(argv: string[]): Command {
 			if (name === undefined) {
 				throw new UsageError("missing template name", "Usage: vmly template build <name>");
 			}
-			if (!isBuiltinTemplate(name)) {
+			if (!BUILTIN_TEMPLATES.some((recipe) => recipe.name === name)) {
 				throw new UsageError(`unknown template: ${name}`, `Built-in templates: ${BUILTINS}.`);
 			}
 			if (positionals.length > 3) {

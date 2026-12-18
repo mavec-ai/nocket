@@ -78,9 +78,6 @@ function createHostEndpoint(target: RuntimeEndpointTarget): Promise<Endpoint> {
 		const active = new Set<GuestSocket>();
 		const server = net.createServer({ allowHalfOpen: true }, (socket) => {
 			sockets.add(socket);
-			socket.once("close", () => {
-				sockets.delete(socket);
-			});
 			socket.on("error", () => {});
 			target.connect().then(
 				(guest) => {
@@ -100,15 +97,32 @@ function createHostEndpoint(target: RuntimeEndpointTarget): Promise<Endpoint> {
 						writerClosed = true;
 						void writer.close().catch(() => {});
 					};
+					const closeGuest = (): void => {
+						closeWriter();
+						active.delete(guest);
+						void guest.close().catch(() => {});
+					};
+					// Backpressure: pause the client socket until the guest accepted the chunk.
 					socket.on("data", (chunk: Buffer) => {
 						const copy = new Uint8Array(chunk.byteLength);
 						copy.set(chunk);
-						void writer.write(copy).catch(() => {
-							socket.destroy();
-						});
+						socket.pause();
+						void writer.write(copy).then(
+							() => {
+								if (!socket.destroyed) {
+									socket.resume();
+								}
+							},
+							() => {
+								socket.destroy();
+							},
+						);
 					});
 					socket.on("end", closeWriter);
-					socket.on("close", closeWriter);
+					socket.on("close", () => {
+						sockets.delete(socket);
+						closeGuest();
+					});
 					void (async () => {
 						try {
 							for (;;) {
@@ -142,6 +156,7 @@ function createHostEndpoint(target: RuntimeEndpointTarget): Promise<Endpoint> {
 		server.once("error", rejectEndpoint);
 		server.listen(0, "127.0.0.1", () => {
 			server.off("error", rejectEndpoint);
+			server.on("error", () => {});
 			const address = server.address();
 			if (address === null || typeof address === "string") {
 				server.close();
@@ -229,9 +244,11 @@ export function createNodeRuntime(options: NodeRuntimeOptions = {}): Runtime {
 		async resolveDistro(
 			_name: "alpine",
 			onProgress?: (progress: RuntimeDownloadProgress) => void,
+			signal?: AbortSignal,
 		): Promise<DistroSource | undefined> {
 			return fetchDistro("alpine", {
 				cacheDir: join(cacheDir(), "distros"),
+				...(signal !== undefined ? { signal } : {}),
 				onProgress: (progress) => {
 					if (progress.stage === "download") {
 						onProgress?.({ loaded: progress.loaded, total: progress.total });

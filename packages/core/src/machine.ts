@@ -27,7 +27,7 @@ import {
 	type SnapshotOptions,
 	type Subprocess,
 } from "unkernel";
-import { blockedBackend } from "./backend.ts";
+import { blockedBackend, managedBackend } from "./backend.ts";
 import { MachineError } from "./errors.ts";
 import { createFsApi, normalizeMounts } from "./fs.ts";
 import { policyFor } from "./policy.ts";
@@ -141,6 +141,11 @@ function messageOf(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
+/** Read AbortSignal.aborted through a call so control-flow narrowing cannot freeze it. */
+function isAborted(signal: AbortSignal | undefined): boolean {
+	return signal?.aborted === true;
+}
+
 function tail(text: string): string {
 	const trimmed = text.trim();
 	if (trimmed.length <= MAX_STDERR_TAIL) {
@@ -158,7 +163,11 @@ function createEmit(onProgress: ((event: ProgressEvent) => void) | undefined): E
 		if (onProgress === undefined) {
 			return;
 		}
-		onProgress(detail === undefined ? { stage } : { stage, detail });
+		try {
+			onProgress(detail === undefined ? { stage } : { stage, detail });
+		} catch {
+			// A progress listener must never break boot or leak a kernel.
+		}
 	};
 }
 
@@ -263,6 +272,9 @@ function toMachineError(error: unknown, context: ErrorContext): MachineError {
 	if (error instanceof Error && error.name === "TimeoutError") {
 		return new MachineError("E_TIMEOUT", "operation timed out", { cause: error });
 	}
+	if (error instanceof RangeError) {
+		return new MachineError("E_OPTION", `invalid argument: ${error.message}`, { cause: error });
+	}
 	return new MachineError("E_INTERNAL", `unexpected error: ${messageOf(error)}`, { cause: error });
 }
 
@@ -346,6 +358,13 @@ function normalizeBoot(options: BootOptions | undefined): NormalizedBoot {
 		throw optionError("boot options must be an object");
 	}
 	const raw: Record<string, unknown> = (options ?? {}) as Record<string, unknown>;
+	const unknownKeys = Object.keys(raw).filter((key) => !BOOT_KEYS.has(key));
+	if (unknownKeys.length > 0) {
+		throw optionError(
+			`unknown boot option(s): ${unknownKeys.join(", ")}`,
+			`Allowed options: ${[...BOOT_KEYS].join(", ")}.`,
+		);
+	}
 	const template = raw.template === undefined ? "base" : validateTemplateRef(raw.template);
 	const label = templateLabel(template);
 
@@ -372,6 +391,13 @@ function normalizeBoot(options: BootOptions | undefined): NormalizedBoot {
 	} else if (raw.storage === "ephemeral" || raw.storage === "persist") {
 		storage = raw.storage;
 	} else if (isRecord(raw.storage) && typeof raw.storage.name === "string") {
+		const extra = Object.keys(raw.storage).filter((key) => key !== "name");
+		if (extra.length > 0) {
+			throw optionError(
+				`unknown storage field(s): ${extra.join(", ")}`,
+				"storage objects only accept a name.",
+			);
+		}
 		storage = { name: validateStorageName(raw.storage.name) };
 	} else {
 		throw optionError(
@@ -425,6 +451,17 @@ function isAbortSignalLike(value: unknown): value is AbortSignal {
 	);
 }
 
+const BOOT_KEYS = new Set([
+	"template",
+	"memoryMiB",
+	"cpus",
+	"storage",
+	"net",
+	"policy",
+	"mounts",
+	"onProgress",
+	"signal",
+]);
 const RUN_KEYS = new Set(["cwd", "env", "user"]);
 const EXEC_KEYS = new Set(["cwd", "env", "user", "input", "timeout", "signal"]);
 const SHELL_KEYS = new Set(["cwd", "env", "user", "cols", "rows", "term"]);
@@ -457,11 +494,24 @@ function validateRunOptions(
 	if (typeof cwd !== "string" || cwd.length === 0 || !cwd.startsWith("/")) {
 		throw optionError(`${action}: cwd must be an absolute guest path`, 'Example: cwd: "/work".');
 	}
+	if (cwd.includes("\0")) {
+		throw optionError(`${action}: cwd must not contain NUL bytes`);
+	}
 	let env: Record<string, string> | undefined;
 	if (raw.env !== undefined) {
-		if (!isRecord(raw.env) || Object.values(raw.env).some((value) => typeof value !== "string")) {
+		if (
+			!isRecord(raw.env) ||
+			Object.entries(raw.env).some(
+				([key, value]) =>
+					typeof value !== "string" ||
+					key.length === 0 ||
+					key.includes("=") ||
+					key.includes("\0") ||
+					value.includes("\0"),
+			)
+		) {
 			throw optionError(
-				`${action}: env must be an object of string values`,
+				`${action}: env must be an object of string values (non-empty keys without "=" or NUL)`,
 				'Example: env: { NODE_ENV: "production" }.',
 			);
 		}
@@ -472,7 +522,7 @@ function validateRunOptions(
 		if (
 			typeof raw.user === "number"
 				? !Number.isInteger(raw.user) || raw.user < 0
-				: typeof raw.user !== "string" || raw.user.length === 0
+				: typeof raw.user !== "string" || raw.user.length === 0 || raw.user.includes("\0")
 		) {
 			throw optionError(`${action}: user must be a non-empty name or a non-negative integer uid`);
 		}
@@ -641,7 +691,7 @@ async function installPackages(
 	} catch (error) {
 		throw toMachineError(error, {
 			action: "install",
-			aborted: options?.signal?.aborted === true,
+			aborted: isAborted(options?.signal),
 		});
 	}
 	if (install.exitCode !== 0) {
@@ -664,7 +714,7 @@ async function installPackages(
 		} catch (error) {
 			throw toMachineError(error, {
 				action: "install",
-				aborted: options?.signal?.aborted === true,
+				aborted: isAborted(options?.signal),
 			});
 		}
 		if (result.exitCode !== 0 || !result.stdout.includes(step.expect)) {
@@ -702,7 +752,7 @@ async function buildTemplateSnapshot(
 				...(signal !== undefined ? { signal } : {}),
 			});
 		} catch (error) {
-			throw toMachineError(error, { action: "template", aborted: signal?.aborted === true });
+			throw toMachineError(error, { action: "template", aborted: isAborted(signal) });
 		}
 		emit("install", recipe.packages.join(", "));
 		await installPackages(builder, recipe, signal === undefined ? undefined : { signal });
@@ -919,17 +969,28 @@ async function prepareRuntimeState(
 
 	emit("template", boot.label);
 
+	if (isAborted(signal)) {
+		throw new MachineError("E_ABORTED", "operation aborted");
+	}
+
 	let alpineDistro: DistroSource | undefined;
 	if (needsAlpine) {
 		try {
-			alpineDistro = await runtime.resolveDistro("alpine", (progress) => {
-				const detail = formatDownload(progress);
-				if (detail !== undefined) {
-					emit("download", detail);
-				}
-			});
+			alpineDistro = await runtime.resolveDistro(
+				"alpine",
+				(progress) => {
+					const detail = formatDownload(progress);
+					if (detail !== undefined) {
+						emit("download", detail);
+					}
+				},
+				signal,
+			);
 		} catch (error) {
-			throw toMachineError(error, { action: "template", aborted: signal?.aborted === true });
+			throw toMachineError(error, { action: "template", aborted: isAborted(signal) });
+		}
+		if (isAborted(signal)) {
+			throw new MachineError("E_ABORTED", "operation aborted");
 		}
 		if (alpineDistro === undefined) {
 			throw new MachineError(
@@ -956,6 +1017,11 @@ async function prepareRuntimeState(
 		distro = alpineDistro;
 	}
 
+	// A user-supplied NetBackend is wrapped per kernel in a managed facade: the
+	// engine closes the facade when a kernel exits without closing the user's
+	// backend, so restore() and reset() can reuse it. Default backends are
+	// created fresh for every kernel instead.
+	const userBackend = (): NetBackend => managedBackend(boot.net as NetBackend);
 	const makeNet: () => NetBackend | undefined = ephemeralRecipe
 		? () => {
 				let inner: NetBackend;
@@ -964,7 +1030,7 @@ async function prepareRuntimeState(
 				} else if (boot.net === "off") {
 					inner = blockedBackend();
 				} else {
-					inner = boot.net;
+					inner = userBackend();
 				}
 				return boot.policy === undefined ? inner : policyBackend(inner, boot.policy);
 			}
@@ -973,7 +1039,7 @@ async function prepareRuntimeState(
 				if (boot.net === "auto") {
 					backend = runtime.defaultNet?.();
 				} else if (boot.net !== "off") {
-					backend = boot.net;
+					backend = userBackend();
 				}
 				if (backend !== undefined && boot.policy !== undefined) {
 					backend = policyBackend(backend, boot.policy);
@@ -1029,8 +1095,13 @@ async function prepareRuntimeState(
 					},
 				);
 			}
-			const buildNet = runtime.defaultNet?.();
-			if (buildNet === undefined) {
+			let buildInner: NetBackend | undefined;
+			if (boot.net === "auto") {
+				buildInner = runtime.defaultNet?.();
+			} else {
+				buildInner = userBackend();
+			}
+			if (buildInner === undefined) {
 				throw new MachineError(
 					"E_TEMPLATE",
 					`cannot build template "${boot.label}": this runtime has no default network backend`,
@@ -1039,6 +1110,8 @@ async function prepareRuntimeState(
 					},
 				);
 			}
+			const buildNet =
+				boot.policy === undefined ? buildInner : policyBackend(buildInner, boot.policy);
 			if (alpineDistro === undefined) {
 				throw new MachineError(
 					"E_TEMPLATE",
@@ -1078,7 +1151,7 @@ async function prepareRuntimeState(
 		} catch (error) {
 			throw toMachineError(error, {
 				action: "template-restore",
-				aborted: signal?.aborted === true,
+				aborted: isAborted(signal),
 			});
 		}
 	} else if (persistentRecipe && recipe !== undefined && storageName !== undefined) {
@@ -1095,7 +1168,7 @@ async function prepareRuntimeState(
 		try {
 			kernel = await runtime.createKernel(options);
 		} catch (error) {
-			throw toMachineError(error, { action: "boot", aborted: signal?.aborted === true });
+			throw toMachineError(error, { action: "boot", aborted: isAborted(signal) });
 		}
 		try {
 			await ensurePersistentRecipe(kernel, recipe, boot, storageName, emit, signal);
@@ -1104,7 +1177,7 @@ async function prepareRuntimeState(
 			if (error instanceof MachineError) {
 				throw error;
 			}
-			throw toMachineError(error, { action: "install", aborted: signal?.aborted === true });
+			throw toMachineError(error, { action: "install", aborted: isAborted(signal) });
 		}
 	} else {
 		emit("boot", boot.label);
@@ -1121,7 +1194,7 @@ async function prepareRuntimeState(
 				),
 			);
 		} catch (error) {
-			throw toMachineError(error, { action: "boot", aborted: signal?.aborted === true });
+			throw toMachineError(error, { action: "boot", aborted: isAborted(signal) });
 		}
 	}
 
@@ -1166,7 +1239,7 @@ function fallbackEndpoint(kernel: KernelHandle, port: number): Endpoint {
 function createMachineClass(runtime: Runtime): MachineConstructor {
 	return class BoundMachine implements Machine {
 		#ctx: LiveContext;
-		#stopping: Promise<void> | undefined;
+		#queue: Promise<void> = Promise.resolve();
 
 		private constructor(ctx: LiveContext) {
 			this.#ctx = ctx;
@@ -1176,7 +1249,7 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 		static async boot(options?: BootOptions): Promise<Machine> {
 			const boot = normalizeBoot(options);
 			const signal = options?.signal;
-			if (signal?.aborted === true) {
+			if (isAborted(signal)) {
 				throw new MachineError("E_ABORTED", "boot aborted", {
 					hint: "The AbortSignal was already aborted.",
 				});
@@ -1197,8 +1270,10 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 					{ hint: ENGINE_HINT },
 				);
 			}
+			if (isAborted(signal)) {
+				throw new MachineError("E_ABORTED", "boot aborted");
+			}
 			const state = await prepareRuntimeState(runtime, boot, kernelMounts, emit, signal);
-			const emit2 = emit;
 			const ctx: LiveContext = {
 				runtime,
 				boot,
@@ -1216,7 +1291,7 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 				endpoints: new Set(),
 			};
 			const machine = new BoundMachine(ctx);
-			emit2("ready");
+			emit("ready");
 			return machine;
 		}
 
@@ -1248,6 +1323,21 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 
 		get fs() {
 			return createFsApi(this.#ctx.mounts);
+		}
+
+		/** Serialize lifecycle operations (stop, reset, restore, snapshot, expose). */
+		async #exclusive<T>(operation: () => Promise<T>): Promise<T> {
+			const previous = this.#queue;
+			let release!: () => void;
+			this.#queue = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			await previous;
+			try {
+				return await operation();
+			} finally {
+				release();
+			}
 		}
 
 		#watch(kernel: KernelHandle): void {
@@ -1343,6 +1433,10 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 				}
 				external = options.signal;
 			}
+			if (isAborted(external)) {
+				// Never start a program that is already aborted.
+				throw new MachineError("E_ABORTED", "operation aborted");
+			}
 			const scope = createAbortScope(timeout, external);
 			try {
 				const result = await execText(kernel, call.file, call.args, {
@@ -1358,7 +1452,7 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 					action: "exec",
 					file: call.file,
 					timedOut: scope.timedOut(),
-					aborted: external?.aborted === true,
+					aborted: isAborted(external),
 				});
 			} finally {
 				scope.cleanup();
@@ -1401,7 +1495,10 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 						throw toMachineError(error, { action: "spawn", file: call.file });
 					}
 				},
-				close: () => child.close(),
+				close: () =>
+					child.close().catch((error: unknown) => {
+						throw toMachineError(error, { action: "spawn", file: call.file });
+					}),
 			};
 		}
 
@@ -1423,8 +1520,13 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 			}
 			let term: string | undefined;
 			if (raw.term !== undefined) {
-				if (typeof raw.term !== "string" || raw.term.length === 0) {
-					throw optionError("shell: term must be a non-empty string");
+				if (
+					typeof raw.term !== "string" ||
+					raw.term.length === 0 ||
+					raw.term.length > 64 ||
+					!/^[\x20-\x7e]+$/.test(raw.term)
+				) {
+					throw optionError("shell: term must be 1–64 printable ASCII characters");
 				}
 				term = raw.term;
 			}
@@ -1442,15 +1544,24 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 			} catch (error) {
 				throw toMachineError(error, { action: "shell" });
 			}
+			const guard = (operation: () => void): void => {
+				try {
+					operation();
+				} catch (error) {
+					throw toMachineError(error, { action: "shell" });
+				}
+			};
 			return {
 				pid: session.pid,
 				output: session.output,
 				write: (data) =>
-					session.write(data).catch((error: unknown) => {
-						throw toMachineError(error, { action: "shell" });
-					}),
-				resize: (c, r) => session.resize(c, r),
-				kill: (signal?: string) => session.kill(signal),
+					Promise.resolve()
+						.then(() => session.write(data))
+						.catch((error: unknown) => {
+							throw toMachineError(error, { action: "shell" });
+						}),
+				resize: (c, r) => guard(() => session.resize(c, r)),
+				kill: (signal?: string) => guard(() => session.kill(signal)),
 				exited: session.ended.then(mapExit, (error: unknown) => {
 					throw toMachineError(error, { action: "shell" });
 				}),
@@ -1458,6 +1569,10 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 		}
 
 		async snapshot(): Promise<Snapshot> {
+			return this.#exclusive(() => this.#snapshotImpl());
+		}
+
+		async #snapshotImpl(): Promise<Snapshot> {
 			const kernel = this.#requireRunning("take a snapshot");
 			let raw: KernelSnapshot;
 			try {
@@ -1493,6 +1608,10 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 		}
 
 		async restore(input: Snapshot | Uint8Array): Promise<void> {
+			return this.#exclusive(() => this.#restoreImpl(input));
+		}
+
+		async #restoreImpl(input: Snapshot | Uint8Array): Promise<void> {
 			const bytes =
 				input instanceof Uint8Array
 					? input
@@ -1540,9 +1659,10 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 		}
 
 		async reset(): Promise<void> {
-			if (this.#stopping !== undefined) {
-				await this.#stopping;
-			}
+			return this.#exclusive(() => this.#resetImpl());
+		}
+
+		async #resetImpl(): Promise<void> {
 			await this.#halt();
 			const ctx = this.#ctx;
 			const emit = createEmit(ctx.boot.onProgress);
@@ -1561,13 +1681,17 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 		}
 
 		async expose(port: number): Promise<Endpoint> {
-			const kernel = this.#requireRunning("expose a port");
 			if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
 				throw optionError(
 					"expose: port must be an integer between 1 and 65535",
 					"Example: expose(3000).",
 				);
 			}
+			return this.#exclusive(() => this.#exposeImpl(port));
+		}
+
+		async #exposeImpl(port: number): Promise<Endpoint> {
+			const kernel = this.#requireRunning("expose a port");
 			const ctx = this.#ctx;
 			let endpoint: Endpoint;
 			if (ctx.runtime.createEndpoint !== undefined && ctx.runtime.supports.hostEndpoints) {
@@ -1579,6 +1703,13 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 					endpoint = await ctx.runtime.createEndpoint(target);
 				} catch (error) {
 					throw toMachineError(error, { action: "expose" });
+				}
+				if (ctx.state !== "running" || ctx.kernel !== kernel) {
+					await endpoint.close().catch(() => undefined);
+					throw optionError(
+						"cannot expose a port: the machine is stopped",
+						"Call restore(), reset() or Machine.boot().",
+					);
 				}
 			} else {
 				endpoint = fallbackEndpoint(kernel, port);
@@ -1642,19 +1773,12 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 		}
 
 		async stop(): Promise<void> {
-			if (this.#stopping !== undefined) {
-				return this.#stopping;
-			}
-			if (this.#ctx.state !== "running") {
-				return;
-			}
-			const promise = this.#doStop().finally(() => {
-				if (this.#stopping === promise) {
-					this.#stopping = undefined;
+			return this.#exclusive(async () => {
+				if (this.#ctx.state !== "running") {
+					return;
 				}
+				await this.#doStop();
 			});
-			this.#stopping = promise;
-			return promise;
 		}
 	};
 }

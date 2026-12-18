@@ -71,3 +71,13 @@ test("errors from the web runtime are real MachineErrors", () => {
 	assert.equal(isMachineError(error), true);
 	assert.equal(isMachineError(new Error("x")), false);
 });
+
+test("web Machine rejects host distro image paths with E_UNSUPPORTED", async () => {
+	const { Machine } = createVmly(createWebRuntime());
+	const error = await rejectsWith(
+		Machine.boot({ template: { path: "/tmp/alpine.erofs" } }),
+		"E_UNSUPPORTED",
+		/host distro image paths/,
+	);
+	assert.match(error.hint ?? "", /template: \{ url/);
+});

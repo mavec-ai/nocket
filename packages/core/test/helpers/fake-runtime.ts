@@ -445,7 +445,7 @@ export class FakeKernel {
 export interface FakeRuntimeOptions {
 	supports?: Partial<RuntimeSupports>;
 	noDefaultNet?: boolean;
-	distro?: DistroSource | undefined | (() => Promise<DistroSource | undefined>);
+	distro?: DistroSource | undefined | ((signal?: AbortSignal) => Promise<DistroSource | undefined>);
 	distroError?: Error;
 	downloadEvents?: RuntimeDownloadProgress[];
 	supportReport?: Partial<SupportReport>;
@@ -478,7 +478,7 @@ export class FakeRuntime implements Runtime {
 	resolveDistroCalls = 0;
 	checkSupportCalls = 0;
 	downloadEvents: RuntimeDownloadProgress[] | undefined;
-	distro: DistroSource | undefined | (() => Promise<DistroSource | undefined>);
+	distro: DistroSource | undefined | ((signal?: AbortSignal) => Promise<DistroSource | undefined>);
 	distroError: Error | undefined;
 	supportReport: SupportReport;
 	checkSupportImpl: (() => Promise<SupportReport>) | undefined;
@@ -594,13 +594,14 @@ export class FakeRuntime implements Runtime {
 	async resolveDistro(
 		_name: "alpine",
 		onProgress?: (progress: RuntimeDownloadProgress) => void,
+		signal?: AbortSignal,
 	): Promise<DistroSource | undefined> {
 		this.resolveDistroCalls++;
 		if (this.distroError !== undefined) {
 			throw this.distroError;
 		}
 		if (typeof this.distro === "function") {
-			return this.distro();
+			return this.distro(signal);
 		}
 		for (const event of this.downloadEvents ?? []) {
 			onProgress?.(event);

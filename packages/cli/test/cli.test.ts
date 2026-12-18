@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -225,5 +225,67 @@ test("the built dist/cli.mjs bundle runs with the shebang intact", async () => {
 		stderr: "",
 		exitCode: 0,
 		signal: null,
+	});
+});
+
+test("vmly run streams output before the command exits", async () => {
+	const child = spawn(process.execPath, [SRC_CLI, "run", "printf first; sleep 1; printf second"], {
+		env: { ...process.env, NO_COLOR: "1" },
+		stdio: ["pipe", "pipe", "pipe"],
+	});
+	let stdout = "";
+	let stderr = "";
+	let firstChunkAt: number | undefined;
+	let exitAt: number | undefined;
+	child.stdout.setEncoding("utf8");
+	child.stderr.setEncoding("utf8");
+	child.stdout.on("data", (chunk: string) => {
+		if (firstChunkAt === undefined) {
+			firstChunkAt = Date.now();
+		}
+		stdout += chunk;
+	});
+	child.stderr.on("data", (chunk: string) => {
+		stderr += chunk;
+	});
+	const code = await new Promise<number | null>((resolve, reject) => {
+		child.on("error", reject);
+		child.on("close", (exitCode) => {
+			exitAt = Date.now();
+			resolve(exitCode);
+		});
+		child.stdin.end();
+	});
+	assert.equal(code, 0, stderr);
+	assert.equal(stdout, "firstsecond");
+	assert.ok(firstChunkAt !== undefined && exitAt !== undefined);
+	assert.ok(
+		exitAt - firstChunkAt >= 500,
+		`first output should arrive before exit (delta ${exitAt - firstChunkAt} ms)`,
+	);
+});
+
+test("vmly run interleaves stdout and stderr as they happen", async () => {
+	const result = await runCli([
+		"run",
+		"printf out1; sleep 0.2; printf err1 >&2; sleep 0.2; printf out2",
+	]);
+	assert.equal(result.code, 0);
+	assert.equal(result.stdout, "out1out2");
+	assert.equal(result.stderr, "err1");
+});
+
+test("vmly run --workdir follows symlinks to directories", async () => {
+	await withTempDir(async (dir) => {
+		const target = join(dir, "real-dir");
+		await writeFile(join(dir, "placeholder"), "");
+		const { mkdir } = await import("node:fs/promises");
+		await mkdir(target);
+		await writeFile(join(target, "inside.txt"), "through-symlink\n");
+		const link = join(dir, "link-dir");
+		await symlink(target, link);
+		const result = await runCli(["run", "--workdir", link, "cat inside.txt"], { cwd: dir });
+		assert.equal(result.code, 0, result.stderr);
+		assert.equal(result.stdout, "through-symlink\n");
 	});
 });

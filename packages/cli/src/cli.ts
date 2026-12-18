@@ -6,14 +6,16 @@
  */
 
 import { realpathSync } from "node:fs";
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type {
 	BootOptions,
 	Endpoint,
 	ExecResult,
+	ExitStatus,
 	Machine as MachineInstance,
+	Process,
 	TemplateRef,
 	Terminal,
 } from "@vmly/core";
@@ -118,8 +120,13 @@ async function prepareWorkdir(
 		return { ok: true, dir };
 	}
 	let isDirectory = false;
+	let real = dir;
 	try {
 		isDirectory = (await stat(dir)).isDirectory();
+		if (isDirectory) {
+			// Resolve symlinks: nodeFs() mounts the resolved directory.
+			real = await realpath(dir);
+		}
 	} catch {
 		isDirectory = false;
 	}
@@ -136,7 +143,7 @@ async function prepareWorkdir(
 			),
 		};
 	}
-	return { ok: true, dir };
+	return { ok: true, dir: real };
 }
 
 function buildBootOptions(
@@ -205,6 +212,29 @@ async function bootMachine(
 	}
 }
 
+/** Forward a guest byte stream to a host stream as it arrives. */
+async function pumpStream(
+	stream: ReadableStream<Uint8Array>,
+	target: NodeJS.WritableStream,
+): Promise<void> {
+	const reader = stream.getReader();
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) {
+				break;
+			}
+			if (!target.write(value)) {
+				await new Promise<void>((resolve) => {
+					target.once("drain", resolve);
+				});
+			}
+		}
+	} catch {
+		// The stream errors when the machine stops; the exit status reports it.
+	}
+}
+
 async function runOneShot(
 	vm: MachineInstance,
 	command: string,
@@ -212,30 +242,73 @@ async function runOneShot(
 	streams: CliStreams,
 	color: boolean,
 ): Promise<number> {
-	let result: ExecResult;
+	if (flags.json) {
+		let result: ExecResult;
+		try {
+			result = await vm.exec(command);
+		} catch (error) {
+			streams.stderr.write(renderError(error, { color, debug: streams.debug }));
+			return exitCodeFor(error);
+		}
+		streams.stdout.write(formatJsonResult(result));
+		if (result.exitCode !== null) {
+			return result.exitCode;
+		}
+		if (result.signal !== null) {
+			return 128 + result.signal;
+		}
+		return 1;
+	}
+
+	// Stream output as it arrives (no 64 MiB buffer limit, real-time output).
+	let proc: Process;
 	try {
-		result = await vm.exec(command);
+		proc = await vm.spawn(command);
 	} catch (error) {
 		streams.stderr.write(renderError(error, { color, debug: streams.debug }));
 		return exitCodeFor(error);
 	}
-	if (flags.json) {
-		streams.stdout.write(formatJsonResult(result));
-	} else {
-		if (result.stdout.length > 0) {
-			streams.stdout.write(result.stdout);
+	let interrupted: NodeJS.Signals | undefined;
+	const untrap = streams.signals
+		? trapSignals(
+				(signal) => {
+					if (interrupted !== undefined) {
+						return;
+					}
+					interrupted = signal;
+					void vm.stop().catch(() => {});
+				},
+				["SIGINT", "SIGTERM"],
+			)
+		: undefined;
+	try {
+		const stdoutPump = pumpStream(proc.stdout, streams.stdout);
+		const stderrPump = pumpStream(proc.stderr, streams.stderr);
+		let exit: ExitStatus;
+		try {
+			exit = await proc.exited;
+		} catch (error) {
+			await Promise.all([stdoutPump, stderrPump]);
+			if (interrupted !== undefined) {
+				return signalExitCode(interrupted);
+			}
+			streams.stderr.write(renderError(error, { color, debug: streams.debug }));
+			return exitCodeFor(error);
 		}
-		if (result.stderr.length > 0) {
-			streams.stderr.write(result.stderr);
+		await Promise.all([stdoutPump, stderrPump]);
+		if (interrupted !== undefined) {
+			return signalExitCode(interrupted);
 		}
+		if (exit.exitCode !== null) {
+			return exit.exitCode;
+		}
+		if (exit.signal !== null) {
+			return 128 + exit.signal;
+		}
+		return 1;
+	} finally {
+		untrap?.();
 	}
-	if (result.exitCode !== null) {
-		return result.exitCode;
-	}
-	if (result.signal !== null) {
-		return 128 + result.signal;
-	}
-	return 1;
 }
 
 async function runShell(
@@ -294,7 +367,7 @@ async function runShell(
 				}
 			}
 		} catch {
-			// The stream closes when the machine stops.
+			// The stream closes when the machine stops or the reader is cancelled.
 		}
 	})();
 
@@ -315,16 +388,16 @@ async function runShell(
 					interrupted = signal;
 					resolveQuit();
 				},
-				["SIGHUP", "SIGTERM"],
+				["SIGHUP", "SIGINT", "SIGTERM"],
 			)
 		: undefined;
 
-	stdin.setRawMode?.(true);
-	stdin.resume();
-	stdin.on("data", onData);
-	stdout.on("resize", onResize);
-
+	let cleanedUp = false;
 	const cleanup = (): void => {
+		if (cleanedUp) {
+			return;
+		}
+		cleanedUp = true;
 		untrap?.();
 		stdin.off("data", onData);
 		stdout.off("resize", onResize);
@@ -337,30 +410,50 @@ async function runShell(
 	};
 
 	type TerminalOutcome =
-		{ kind: "quit" } | { kind: "exit"; exitCode: number } | { kind: "error"; error: unknown };
+		{ kind: "quit" } | { kind: "exit"; code: number } | { kind: "error"; error: unknown };
 
 	const terminalOutcome: Promise<TerminalOutcome> = term.exited.then(
-		(status) => ({ kind: "exit" as const, exitCode: status.exitCode ?? 0 }),
+		(status) => ({
+			kind: "exit" as const,
+			code:
+				status.exitCode !== null
+					? status.exitCode
+					: status.signal !== null
+						? 128 + status.signal
+						: 0,
+		}),
 		(error: unknown) => ({ kind: "error" as const, error }),
 	);
-	const outcome: TerminalOutcome = await Promise.race([
-		quitRequested.then(() => ({ kind: "quit" as const })),
-		terminalOutcome,
-	]);
-	cleanup();
+
+	let outcome: TerminalOutcome;
+	try {
+		stdin.setRawMode?.(true);
+		stdin.resume();
+		stdin.on("data", onData);
+		stdout.on("resize", onResize);
+		outcome = await Promise.race([
+			quitRequested.then(() => ({ kind: "quit" as const })),
+			terminalOutcome,
+		]);
+	} finally {
+		cleanup();
+	}
 
 	if (outcome.kind === "error") {
+		await reader.cancel().catch(() => undefined);
 		stderr.write(renderError(outcome.error, { color, debug: streams.debug }));
 		return exitCodeFor(outcome.error);
 	}
 	if (outcome.kind === "exit") {
-		return outcome.exitCode;
+		await pump;
+		return outcome.code;
 	}
-	// Ctrl-] or a signal: stop the machine, let the output drain, end the line.
+	// Ctrl-] or a signal: stop forwarding output, end the line; main stops the VM.
 	for (const endpoint of endpoints) {
 		void endpoint.close().catch(() => {});
 	}
-	await Promise.race([pump, new Promise<void>((resolveDelay) => setTimeout(resolveDelay, 500))]);
+	await reader.cancel().catch(() => undefined);
+	await pump;
 	stdout.write("\n");
 	if (interrupted !== undefined) {
 		return signalExitCode(interrupted);

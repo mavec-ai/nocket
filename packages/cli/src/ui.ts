@@ -154,14 +154,13 @@ export interface ProgressPrinterOptions {
 	color: boolean;
 }
 
-const CLEAR_LINE = "\r\u001b[2K";
-
 /** A single rewritten progress line on stderr while a machine boots. */
 export class ProgressPrinter {
 	#stream: ProgressStream;
 	#enabled: boolean;
 	#color: boolean;
 	#active = false;
+	#width = 0;
 
 	constructor(stream: ProgressStream, options: ProgressPrinterOptions) {
 		this.#stream = stream;
@@ -196,8 +195,28 @@ export class ProgressPrinter {
 		}
 	}
 
+	#clearLine(): void {
+		if (!this.#enabled) {
+			return;
+		}
+		if (this.#color) {
+			this.#stream.write("\r\u001b[2K");
+		} else if (this.#width > 0) {
+			// NO_COLOR: no escape sequences, just carriage return and spaces.
+			this.#stream.write(`\r${" ".repeat(this.#width)}\r`);
+		}
+		this.#width = 0;
+	}
+
 	#paintLine(message: string): void {
-		this.#stream.write(`${CLEAR_LINE}${dim("…", this.#color)} ${message}`);
+		if (this.#color) {
+			this.#stream.write(`\r\u001b[2K${dim("…", true)} ${message}`);
+		} else {
+			const plain = `… ${message}`;
+			const padding = Math.max(0, this.#width - plain.length);
+			this.#stream.write(`\r${plain}${" ".repeat(padding)}`);
+			this.#width = plain.length;
+		}
 		this.#active = true;
 	}
 
@@ -213,7 +232,7 @@ export class ProgressPrinter {
 
 	clear(): void {
 		if (this.#enabled && this.#active) {
-			this.#stream.write(CLEAR_LINE);
+			this.#clearLine();
 		}
 		this.#active = false;
 	}
@@ -224,7 +243,7 @@ export class ProgressPrinter {
 			return;
 		}
 		if (this.#active) {
-			this.#stream.write(CLEAR_LINE);
+			this.#clearLine();
 			this.#active = false;
 		}
 		this.#stream.write(formatBanner(info, { elapsedMs, color: this.#color }));

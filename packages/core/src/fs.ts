@@ -154,7 +154,10 @@ function mapFsError(
 		case "EACCES":
 		case "EPERM":
 		case "EROFS":
-			return new MachineError("E_IO", `permission denied (${code}): ${guestPath}`, { cause });
+			return new MachineError("E_IO", `permission denied (${code}): ${guestPath}`, {
+				hint: "The host filesystem or file does not allow this operation.",
+				cause,
+			});
 		default:
 			return new MachineError(
 				"E_IO",
@@ -162,6 +165,12 @@ function mapFsError(
 				{ cause },
 			);
 	}
+}
+
+function readOnlyError(): MachineError {
+	return new MachineError("E_IO", "filesystem is read-only", {
+		hint: "The mounted filesystem does not allow writes.",
+	});
 }
 
 function isMissing(error: unknown): boolean {
@@ -196,7 +205,7 @@ async function ensureParents(fs: Fs, rel: string): Promise<void> {
 		}
 		if (!existing) {
 			if (typeof fs.mkdir !== "function") {
-				throw new MachineError("E_IO", "filesystem is read-only");
+				throw readOnlyError();
 			}
 			await fs.mkdir(current, 0o755);
 		}
@@ -254,6 +263,11 @@ export function createFsApi(mounts: ReadonlyMap<string, Fs>): FsApi {
 	};
 
 	const write = async (path: string, data: string | Uint8Array): Promise<void> => {
+		if (typeof data !== "string" && !(data instanceof Uint8Array)) {
+			throw new MachineError("E_OPTION", "fs.write: data must be a string or Uint8Array", {
+				hint: "Pass UTF-8 text or a Uint8Array of bytes.",
+			});
+		}
 		const guestPath = normalizeGuestPath(path);
 		const match = resolveMount(mounts, path);
 		const bytes = typeof data === "string" ? encoder.encode(data) : data;
@@ -287,11 +301,11 @@ export function createFsApi(mounts: ReadonlyMap<string, Fs>): FsApi {
 			} else if (typeof match.fs.create === "function") {
 				file = await match.fs.create(match.rel, 0o644);
 			} else {
-				throw new MachineError("E_IO", "filesystem is read-only");
+				throw readOnlyError();
 			}
 			try {
 				if (typeof file.write !== "function") {
-					throw new MachineError("E_IO", "filesystem is read-only");
+					throw readOnlyError();
 				}
 				let offset = 0;
 				while (offset < bytes.length) {

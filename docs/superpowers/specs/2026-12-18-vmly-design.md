@@ -192,6 +192,11 @@ How a recipe machine boots:
   device stays present, all connections/DNS refused) — documented, not hidden.
   Without a cache and without network, boot fails with `E_TEMPLATE` and a hint to build
   the template once (`vmly template build <name>`) or pass a network.
+  The builder uses the machine's own network configuration: `net: "auto"` → the
+  runtime default, `net: <NetBackend>` → that backend, and `policy` is applied to
+  the builder too. A restrictive allow list must therefore permit the Alpine
+  mirrors (or the template must be prebuilt with `vmly template build`). There is
+  no hidden network path that bypasses `net` or `policy`.
 - **Persistent (`storage: "persist"` or `{ name }`):** boot Alpine cold with a
   persistent data disk (created once from the bundled data disk template). A marker
   `/var/lib/vmly/templates` lists installed recipes; for each template package not
@@ -218,21 +223,38 @@ How a recipe machine boots:
   (engine rule); the error is surfaced verbatim, never silently retried.
 - `reset()` stops the machine and boots again from its original options. In-memory and
   root-overlay changes are gone; persistent storage is kept (it is a disk, not RAM).
-- `stop()` attempts a graceful poweroff (`sudo -n poweroff || poweroff`) and falls back
-  to `kernel.stop()` after 2 s. Idempotent.
+- `stop()` attempts a graceful poweroff and falls back to `kernel.stop()` after 2 s.
+  Idempotent.
+- Lifecycle operations (`stop`, `reset`, `restore`, `snapshot`, `expose`) are
+  serialized per machine: concurrent calls run one after another, never racing
+  kernels, disks or endpoints.
 
 ### 7.5 Network & policy
 
 - `net: "auto"` → Node: `directBackend()` (real sockets, real DNS, UDP, half-close);
   web: off. `net: "off"` → no network device, except for ephemeral recipe snapshots,
   where the snapshot's network device requires a backend: a blocking backend refuses
-  every connect/lookup/UDP. `net: <NetBackend>` uses a user backend.
-- `policy`: an object `{ allow?: string[], deny?: string[] }` compiles to a `NetPolicy`:
-  match candidates are the sniffed name (`info.name`), the last DNS name
-  (`info.dnsName`), then the host IP (`info.host`); deny wins over allow; patterns are
-  exact hostnames or `*.suffix` wildcards; with `allow` present, anything not allowed is
-  refused. A function policy is passed through. Policies wrap the backend with
-  `policyBackend(backend, policy)`. Without `policy`, the backend is used as-is.
+  every connect/lookup/UDP. `net: <NetBackend>` uses a user backend. A user backend
+  is wrapped per kernel in a managed facade: the engine closing the kernel's network
+  tears down the connections opened through that facade without closing the user's
+  backend, so `restore()` and `reset()` keep working with the same backend.
+- `policy`: an object `{ allow?: string[], deny?: string[] }` compiles to a `NetPolicy`.
+  Matching uses the sniffed name (TLS SNI / HTTP `Host`), the last DNS name resolved
+  for the destination, and the destination IP. Rules are exact hostnames/IPs or
+  `*.suffix` wildcards; deny wins; unknown fields are rejected (`E_OPTION`).
+  - When `allow` is present everything unmatched is refused (fail closed). If the
+    match is on the **sniffed name**, the verdict returns `{ host: name }`, so the
+    inner backend connects to the authorized name rather than the guest-chosen IP —
+    forging an allowed SNI/Host cannot redirect a connection to an arbitrary IP.
+    Matches on the last resolved DNS name or on an explicit IP are already bound to
+    the destination the backend resolved or was given.
+  - A `deny`-only rule filters names visible in DNS, SNI and `Host`; it is not a
+    complete egress boundary (the guest can still reach an unlisted IP directly).
+    Use `allow` for an enforceable allow list.
+  - A function `(info) => boolean | { host?, port? }` is passed through unchanged as
+    the engine's `NetPolicy`.
+- Policies wrap the backend with `policyBackend(backend, policy)`. Without `policy`,
+  the backend is used as-is.
 
 ### 7.6 Filesystem (`machine.fs`)
 
@@ -297,8 +319,12 @@ storage), `--no-net`, `--port <guestPort>` (repeatable; prints the host URL),
 
 - Default storage for the CLI is **ephemeral** (like `npx unkernel`); a one-line banner
   says so and hints `--storage <name>` for persistence.
+- `vmly run` streams stdout/stderr through `spawn()` as data arrives (no output
+  buffer limit, real ordering); `--json` runs through `exec()` and prints the one
+  JSON line. `SIGINT`/`SIGTERM` stop the machine and exit `128 + signal`.
 - `vmly` interactive: raw stdin forwarded to the guest pty, output written to stdout,
-  `Ctrl-]` quits gracefully, SIGINT/SIGTERM quit, terminal resize is forwarded.
+  `Ctrl-]` quits gracefully (exit 0), external `SIGINT`/`SIGHUP`/`SIGTERM` quit with
+  `128 + signal`; the terminal (raw mode) is always restored, and resize is forwarded.
 - Exit codes: `vmly run` propagates the guest exit code (signal-ended → `128 + signal`);
   CLI/option/boot/template failures exit `1`, usage errors `2`, aborted (`--signal`)
   `130`, timeout `124`.
@@ -308,14 +334,15 @@ storage), `--no-net`, `--port <guestPort>` (repeatable; prints the host URL),
 
 ### 7.10 Web
 
-`@vmly/web` exports `Machine`, `MachineError`, types and re-exports `MemoryFs`,
-`wispBackend`, `fetchRoutes` for convenience. Browser support: JSPI required
+`@vmly/web` exports `Machine`, `MachineError`, `isMachineError`, `BUILTIN_TEMPLATES`,
+types and re-exports `MemoryFs`, `wispBackend`, `fetchRoutes` for convenience. Browser support: JSPI required
 (Chrome/Edge 137+, Firefox 153+, Safari 27+). `Machine.boot()` boots the base shell
 inline. `template: { url }` cold-boots a hosted distro image. Ephemeral storage,
 snapshots, `/work` `MemoryFs`, `expose().fetch`, policy and custom net backends work;
 `storage: "persist"` and named recipe templates are rejected with `E_UNSUPPORTED` /
 `E_TEMPLATE` and hints (M2). The build emits `dist/web.mjs` (self-contained, `unkernel`
-inlined) plus `dist/unkernel.wasm` next to it; browser usage is one module import.
+inlined) plus `dist/unkernel.wasm` next to it, with relative chunks inside `dist/` (dynamic
+imports are code-split); browser usage is one module import from `dist/`.
 
 ### 7.11 Tooling & repository
 

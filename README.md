@@ -152,6 +152,10 @@ How recipe templates boot:
     refused; `info.network` reports `"off"`).
   - Without a cached snapshot and without network (or with `net: "off"`), boot
     fails with `E_TEMPLATE` and a hint to prebuild (`vmly template build <name>`).
+  - Building a snapshot uses the machine's own network configuration — `net:
+    "auto"`, your custom `NetBackend`, and your `policy`. A restrictive allow list
+    must permit the Alpine mirrors, or prebuild the template with `vmly template
+    build <name>` first. Nothing bypasses `net` or `policy`.
 - **Persistent (`storage: "persist"` or `{ name }`):** boots Alpine cold with a
   persistent ext4 data disk (created once from the engine bundle, 4 GiB sparse).
   A marker in `/var/lib/vmly/templates` records installed recipes; missing ones
@@ -187,17 +191,26 @@ template snapshots in `<cache>/templates/<engine>/`; Alpine images in
 
 - `net: "auto"` uses real host sockets on Node (TCP, UDP, real DNS, half-close);
   on the web it means no network (pass a `NetBackend`, e.g. `wispBackend("wss://…")`
-  re-exported from `@vmly/web`).
+  re-exported from `@vmly/web`). A custom backend you pass stays yours: the kernel
+  gets a per-run facade, so `restore()` and `reset()` reuse your backend instead of
+  a closed one.
 - `policy` wraps the backend with the engine's `policyBackend`:
-  - `{ allow: ["example.com", "*.example.org"], deny: [...] }` — deny wins; with
-    `allow` present anything unmatched is refused (fail closed). Matching uses the
-    sniffed TLS SNI / HTTP `Host`, then the last resolved DNS name, then the
-    destination IP. `*.example.com` matches subdomains only, never `example.com` or
-    `evil-example.com`. Invalid patterns throw `E_OPTION`.
+  - `{ allow: ["example.com", "*.example.org"], deny: [...] }` — deny wins; unknown
+    fields are rejected (`E_OPTION`). With `allow` present anything unmatched is
+    refused (fail closed). Matching uses the sniffed TLS SNI / HTTP `Host`, then the
+    last resolved DNS name, then the destination IP. `*.example.com` matches
+    subdomains only, never `example.com` or `evil-example.com`.
+  - **Binding:** when `allow` matches the sniffed name, the connection is redirected
+    to that name, so the backend dials the authorized host instead of a guest-chosen
+    IP — forging an allowed SNI/`Host` cannot tunnel to another host. Matches on the
+    resolved DNS name or an explicit IP are already tied to the resolved/listed
+    destination.
+  - A `deny`-only rule filters names visible in DNS, SNI and `Host`; it is not a
+    complete egress boundary (a guest can still connect directly to an unlisted IP).
+    Use `allow` for an enforceable allow list.
   - A function `(info) => boolean | { host?, port? }` is passed through as the
     engine's `NetPolicy`.
-- Guests reach the host loopback via `expose(port)` (vsock), not by dialing the
-  host. `vm.fetch()`-style access is available through `Endpoint.fetch()`.
+- Guests reach host servers through `expose(port)` (vsock), not by dialing the host.
 
 ## Errors
 
@@ -236,12 +249,15 @@ default: current directory), `--no-net`, `--port <port>` (interactive shell,
 repeatable), `--json`, `-q, --quiet`, `-h, --help`, `-v, --version`.
 
 - CLI runs are **ephemeral** unless `--storage <name>` is given.
-- `run` propagates the guest exit code (signal-ended: `128 + signal`); CLI and
-  boot failures exit `1`, usage errors `2`, aborts `130`.
+- `run` streams stdout/stderr live through `spawn()` (no output buffer limit);
+  `--json` buffers through `exec()` and prints one JSON line. `run` propagates the
+  guest exit code (signal-ended: `128 + signal`); CLI and boot failures exit `1`,
+  usage errors `2`, aborts `130`. `SIGINT`/`SIGTERM` stop the machine gracefully.
 - Banner and progress appear only on a TTY (stderr) and never with `--json` or
   `--quiet`; `NO_COLOR` disables colors.
-- The interactive shell requires a TTY on stdin and stdout; Ctrl-] or
-  `SIGHUP`/`SIGTERM` shut the machine down cleanly and restore the terminal.
+- The interactive shell requires a TTY on stdin and stdout; Ctrl-] (exit 0) or
+  `SIGHUP`/`SIGINT`/`SIGTERM` (exit `128 + signal`) shut the machine down cleanly
+  and always restore the terminal's raw mode.
 
 ## Platform support
 

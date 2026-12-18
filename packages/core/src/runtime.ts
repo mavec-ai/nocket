@@ -69,6 +69,7 @@ export interface Runtime {
 	resolveDistro(
 		name: "alpine",
 		onProgress?: (progress: RuntimeDownloadProgress) => void,
+		signal?: AbortSignal,
 	): Promise<DistroSource | undefined>;
 	readonly templateSnapshot: TemplateSnapshotStore;
 	readonly storage?: RuntimeStorage;

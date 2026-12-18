@@ -28,7 +28,7 @@ await vm.restore(snap); // back exactly where it stopped
 await vm.stop();
 ```
 
-> **Status — 0.2.1.** Published on npm: `@nocket/node` (Node SDK + runtime),
+> **Status — 0.3.0.** Published on npm: `@nocket/node` (Node SDK + runtime),
 > `@nocket/cli` (the `nocket` command), `@nocket/core` and `@nocket/web` (browser
 > SDK). They are versioned in lockstep with Changesets. Android, iOS, React
 > Native and Flutter shells are planned for M2–M4 (see [Roadmap](#roadmap)).

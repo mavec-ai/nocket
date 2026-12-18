@@ -10,6 +10,7 @@
  */
 
 import type {
+	MachineConstructor,
 	Machine as MachineInstance,
 	StorageImportOptions,
 	StorageImportResult,
@@ -17,10 +18,18 @@ import type {
 	StorageRemoveResult,
 } from "@nocket/core";
 import { createNocket } from "@nocket/core";
-import { createWebRuntime } from "./runtime.ts";
+import { createWebRuntime, type WebRuntimeOptions } from "./runtime.ts";
 
 const runtime = createWebRuntime();
 const nocket = createNocket(runtime);
+
+/**
+ * Create a web `Machine` class with an explicit kernel transport:
+ * `"auto"` (worker with inline fallback), `"worker"` or `"inline"`.
+ */
+export function createWebNocket(options?: WebRuntimeOptions): { Machine: MachineConstructor } {
+	return createNocket(createWebRuntime(options));
+}
 
 /** List named storages on this origin, including locked/corrupt/orphan entries. */
 export function listStorages(): Promise<StorageInfo[]> {
@@ -88,3 +97,4 @@ export type {
 } from "@nocket/core";
 export { isMachineError, MachineError, OFFICIAL_TEMPLATES, officialTemplate } from "@nocket/core";
 export { fetchRoutes, MemoryFs, wispBackend } from "unkernel/web";
+export type { WebRuntime, WebRuntimeOptions, WebTransport } from "./runtime.ts";

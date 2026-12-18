@@ -95,13 +95,39 @@ const MIME = {
 	".html": "text/html; charset=utf-8",
 	".erofs": "application/octet-stream",
 };
+const FIXTURE_HTML =
+	'<!doctype html><html><head><meta charset="utf-8"><title>nocket test</title></head><body></body></html>';
+const FIXTURE_PAGES = new Map([
+	[
+		"/csp-none.html",
+		{
+			"content-security-policy":
+				"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'none'; connect-src 'self'",
+		},
+	],
+	[
+		"/csp-blob.html",
+		{
+			"content-security-policy":
+				"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src blob:; connect-src 'self'",
+		},
+	],
+	[
+		"/coi.html",
+		{
+			"cross-origin-opener-policy": "same-origin",
+			"cross-origin-embedder-policy": "require-corp",
+		},
+	],
+]);
 const server = createServer((request, response) => {
 	const url = new URL(request.url ?? "/", "http://localhost");
-	if (url.pathname === "/") {
-		response.writeHead(200, { "content-type": MIME[".html"] });
-		response.end(
-			'<!doctype html><html><head><meta charset="utf-8"><title>nocket test</title></head><body></body></html>',
-		);
+	if (url.pathname === "/" || FIXTURE_PAGES.has(url.pathname)) {
+		response.writeHead(200, {
+			"content-type": MIME[".html"],
+			...(FIXTURE_PAGES.get(url.pathname) ?? {}),
+		});
+		response.end(FIXTURE_HTML);
 		return;
 	}
 	if (url.pathname === "/favicon.ico") {
@@ -197,13 +223,21 @@ async function runSuite(browser, target) {
 		const out = {};
 		const mod = await import("/index.mjs");
 		out.exports = Object.keys(mod).sort();
-		const { Machine, MachineError, isMachineError, MemoryFs, wispBackend, OFFICIAL_TEMPLATES } =
-			mod;
+		const {
+			Machine,
+			createWebNocket,
+			MachineError,
+			isMachineError,
+			MemoryFs,
+			wispBackend,
+			OFFICIAL_TEMPLATES,
+		} = mod;
 		out.types = {
 			machineErrorClass: typeof MachineError === "function",
 			isMachineError: typeof isMachineError === "function",
 			memoryFs: typeof MemoryFs === "function",
 			wisp: typeof wispBackend === "function",
+			createWebNocket: typeof createWebNocket === "function",
 			officialTemplates: Array.isArray(OFFICIAL_TEMPLATES)
 				? OFFICIAL_TEMPLATES.map((t) => t.name)
 				: null,
@@ -221,6 +255,10 @@ async function runSuite(browser, target) {
 				};
 			}
 		};
+		const databases = async () =>
+			typeof indexedDB.databases === "function"
+				? (await indexedDB.databases()).map((entry) => entry.name ?? "")
+				: [];
 
 		const vm = await Machine.boot();
 		out.info = vm.info;
@@ -278,6 +316,103 @@ async function runSuite(browser, target) {
 		const aliasVm = await Machine.boot({ template: "@nocket/base" });
 		out.aliasTemplate = aliasVm.info.template;
 		await aliasVm.stop();
+
+		// Explicit transports and a custom host mount through the worker.
+		const inlineVm = await createWebNocket({ transport: "inline" }).Machine.boot({
+			mounts: { "/mnt/extra": new MemoryFs({ "seed.txt": "seed-from-host\n" }) },
+		});
+		try {
+			out.inlineTransport = inlineVm.info.transport;
+			out.inlineMounts = inlineVm.info.mounts;
+			out.inlineMountSeed = await inlineVm.exec("cat", ["/mnt/extra/seed.txt"]);
+			await inlineVm.exec("sh", ["-c", "echo inline-guest > /mnt/extra/from-guest.txt"]);
+			out.inlineMountGuest = await inlineVm.fs.readText("/mnt/extra/from-guest.txt");
+		} finally {
+			await inlineVm.stop();
+		}
+
+		const workerVm = await createWebNocket({ transport: "worker" }).Machine.boot({
+			mounts: { "/mnt/extra": new MemoryFs({ "seed.txt": "seed-from-host\n" }) },
+		});
+		try {
+			out.workerTransport = workerVm.info.transport;
+			out.workerMounts = workerVm.info.mounts;
+			out.workerMountSeed = await workerVm.exec("cat", ["/mnt/extra/seed.txt"]);
+			await workerVm.exec("sh", ["-c", "echo worker-guest > /mnt/extra/from-guest.txt"]);
+			out.workerMountGuest = await workerVm.fs.readText("/mnt/extra/from-guest.txt");
+			await workerVm.fs.write("/mnt/extra/from-host.txt", "host->guest");
+			await workerVm.syncMounts();
+			out.workerMountHost = await workerVm.exec("cat", ["/mnt/extra/from-host.txt"]);
+
+			// A real HTTP server inside the guest, fetched through the worker's
+			// host-side vsock forwarder (Machine.expose()).
+			await workerVm.exec("sh", [
+				"-c",
+				'while true; do { printf "HTTP/1.1 200 OK\\r\\nContent-Length: 12\\r\\nConnection: close\\r\\n\\r\\nworker-fetch"; } | nc -l -p 8123 >/dev/null 2>&1; done >/dev/null 2>&1 &',
+			]);
+			let guestReady = false;
+			for (let attempt = 0; attempt < 30 && !guestReady; attempt++) {
+				const probe = await workerVm.exec("wget", ["-qO-", "http://127.0.0.1:8123/"]);
+				if (probe.exitCode === 0 && probe.stdout === "worker-fetch") {
+					guestReady = true;
+				} else {
+					await new Promise((resolve) => setTimeout(resolve, 100));
+				}
+			}
+			out.guestServerReady = guestReady;
+			const endpoint = await workerVm.expose(8123);
+			try {
+				const response = await endpoint.fetch("/");
+				out.expose = {
+					status: response.status,
+					body: await response.text(),
+					url: endpoint.url ?? null,
+				};
+			} finally {
+				await endpoint.close();
+			}
+		} finally {
+			await workerVm.stop();
+		}
+
+		// Without COOP/COEP the engine limits the worker kernel to one CPU.
+		const cpuVm = await Machine.boot({ cpus: 2 });
+		try {
+			out.cpusWithoutIsolation = {
+				requested: 2,
+				actual: cpuVm.info.cpus,
+				transport: cpuVm.info.transport,
+			};
+		} finally {
+			await cpuVm.stop();
+		}
+
+		// Custom network backends/policies cannot cross into a worker; auto
+		// keeps them working inline and explicit worker reports the limitation.
+		const netVm = await Machine.boot({
+			net: wispBackend("ws://127.0.0.1:9"),
+			policy: { allow: ["example.com"] },
+		});
+		try {
+			out.customNetInline = {
+				transport: netVm.info.transport,
+				network: netVm.info.network,
+				uname: (await netVm.exec("uname -s")).stdout,
+			};
+		} finally {
+			await netVm.stop();
+		}
+		out.customNetWorker = await errorOf(
+			createWebNocket({ transport: "worker" }).Machine.boot({
+				storage: { name: "net-worker-fail" },
+				net: wispBackend("ws://127.0.0.1:9"),
+				policy: { allow: ["example.com"] },
+			}),
+		);
+		out.customNetLeftovers = {
+			meta: localStorage.getItem("nocket:storage:net-worker-fail"),
+			db: (await databases()).includes("kwdisk:nocket.net-worker-fail-v1"),
+		};
 		return out;
 	});
 
@@ -288,6 +423,7 @@ async function runSuite(browser, target) {
 		isMachineError: true,
 		memoryFs: true,
 		wisp: true,
+		createWebNocket: true,
 		officialTemplates: ["@nocket/base", "@nocket/alpine"],
 	});
 	assert.deepEqual(results.info, {
@@ -300,7 +436,7 @@ async function runSuite(browser, target) {
 		storage: "ephemeral",
 		network: "off",
 		state: "running",
-		transport: "inline",
+		transport: "messages",
 		mounts: ["/work"],
 		supports: { storage: true, hostEndpoints: false },
 	});
@@ -354,13 +490,45 @@ async function runSuite(browser, target) {
 	assert.equal(results.unknownTemplate.code, "E_TEMPLATE");
 	assert.match(results.unknownTemplate.hint ?? "", /@nocket\/base, @nocket\/alpine/);
 	assert.equal(results.aliasTemplate, "@nocket/base");
+	assert.equal(results.inlineTransport, "inline");
+	assert.deepEqual(results.inlineMounts, ["/mnt/extra", "/work"]);
+	assert.deepEqual(results.inlineMountSeed, {
+		stdout: "seed-from-host\n",
+		stderr: "",
+		exitCode: 0,
+		signal: null,
+	});
+	assert.equal(results.inlineMountGuest, "inline-guest\n");
+	assert.equal(results.workerTransport, "messages");
+	assert.deepEqual(results.workerMounts, ["/mnt/extra", "/work"]);
+	assert.equal(results.workerMountSeed.stdout, "seed-from-host\n");
+	assert.equal(results.workerMountGuest, "worker-guest\n");
+	assert.equal(results.workerMountHost.stdout, "host->guest");
+	assert.equal(results.guestServerReady, true);
+	assert.deepEqual(results.expose, { status: 200, body: "worker-fetch", url: null });
+	assert.deepEqual(results.cpusWithoutIsolation, {
+		requested: 2,
+		actual: 1,
+		transport: "messages",
+	});
+	assert.deepEqual(results.customNetInline, {
+		transport: "inline",
+		network: "custom",
+		uname: "Linux\n",
+	});
+	assert.equal(results.customNetWorker?.machine, true);
+	assert.equal(results.customNetWorker?.code, "E_UNSUPPORTED");
+	assert.match(results.customNetWorker?.message ?? "", /inline transport/);
+	assert.match(results.customNetWorker?.hint ?? "", /transport: "inline"/);
+	assert.deepEqual(results.customNetLeftovers, { meta: null, db: false });
 
 	// -----------------------------------------------------------------------
 	// Named IndexedDB storage: persistence, lock, resume, metadata errors
 	// -----------------------------------------------------------------------
 	const storage = await page.evaluate(async () => {
 		const out = {};
-		const { Machine, isMachineError } = await import("/index.mjs");
+		const { Machine, createWebNocket, isMachineError } = await import("/index.mjs");
+		const InlineMachine = createWebNocket({ transport: "inline" }).Machine;
 		const errorOf = async (promise) => {
 			try {
 				await promise;
@@ -461,7 +629,9 @@ async function runSuite(browser, target) {
 
 		// A storage whose IndexedDB writes fail must not silently fall back to an
 		// in-memory disk: the engine logs a fallback and the runtime turns it into
-		// E_STORAGE, stops the kernel and deletes the partial database.
+		// E_STORAGE, stops the kernel and deletes the partial database. The page
+		// realm patch only reaches the inline kernel; worker failures are covered
+		// by the failed-boot cleanup test below.
 		const originalPut = IDBObjectStore.prototype.put;
 		IDBObjectStore.prototype.put = function (...args) {
 			if (this.transaction?.db?.name === "kwdisk:nocket.fallback-v1") {
@@ -470,7 +640,7 @@ async function runSuite(browser, target) {
 			return originalPut.apply(this, args);
 		};
 		try {
-			out.fallback = await errorOf(Machine.boot({ storage: { name: "fallback" } }));
+			out.fallback = await errorOf(InlineMachine.boot({ storage: { name: "fallback" } }));
 			const afterFailure = await databases();
 			out.fallbackLeftovers = {
 				meta: localStorage.getItem("nocket:storage:fallback"),
@@ -479,6 +649,18 @@ async function runSuite(browser, target) {
 		} finally {
 			IDBObjectStore.prototype.put = originalPut;
 		}
+		const inlineFallbackVm = await InlineMachine.boot({ storage: { name: "fallback" } });
+		try {
+			await inlineFallbackVm.exec("sh", [
+				"-c",
+				"echo inline-recovered > /data/inline-recovered.txt",
+			]);
+			out.inlineFallbackRecovered = (
+				await inlineFallbackVm.exec("cat /data/inline-recovered.txt")
+			).stdout;
+		} finally {
+			await inlineFallbackVm.stop();
+		}
 		const fallbackVm = await Machine.boot({ storage: { name: "fallback" } });
 		try {
 			await fallbackVm.exec("sh", ["-c", "echo recovered > /data/recovered.txt"]);
@@ -486,6 +668,44 @@ async function runSuite(browser, target) {
 		} finally {
 			await fallbackVm.stop();
 		}
+
+		// A worker-realm engine fallback ("not attached persistently") must also be
+		// detected from the worker's forwarded log and surface as E_STORAGE. A DB
+		// whose meta looks valid to the page probe but lacks the blocks store makes
+		// the worker engine fall back to an in-memory disk.
+		await new Promise((resolve, reject) => {
+			const request = indexedDB.open("kwdisk:nocket.worker-fallback-v1", 1);
+			request.onupgradeneeded = () => {
+				request.result.createObjectStore("meta");
+			};
+			request.onsuccess = () => {
+				const db = request.result;
+				const tx = db.transaction("meta", "readwrite");
+				tx.objectStore("meta").put("nocket.worker-fallback-v1 size=4294967296 bs=4096", "identity");
+				tx.objectStore("meta").put(true, "initialized");
+				tx.oncomplete = () => {
+					db.close();
+					resolve();
+				};
+				tx.onerror = () => reject(tx.error);
+			};
+			request.onerror = () => reject(request.error);
+		});
+		localStorage.setItem(
+			"nocket:storage:worker-fallback",
+			JSON.stringify({
+				version: 1,
+				name: "worker-fallback",
+				base: "base",
+				template: "@nocket/base",
+				createdAt: new Date().toISOString(),
+			}),
+		);
+		out.workerFallback = await errorOf(Machine.boot({ storage: { name: "worker-fallback" } }));
+		out.workerFallbackRemoved = await (await import("/index.mjs")).removeStorage("worker-fallback");
+		out.workerFallbackDbAfterRemove = (await databases()).includes(
+			"kwdisk:nocket.worker-fallback-v1",
+		);
 		return out;
 	});
 
@@ -528,7 +748,14 @@ async function runSuite(browser, target) {
 	assert.match(storage.fallback.message, /cannot open storage "fallback"/);
 	assert.match(storage.fallback.message, /QuotaExceededError/);
 	assert.deepEqual(storage.fallbackLeftovers, { meta: null, db: false });
+	assert.equal(storage.inlineFallbackRecovered, "inline-recovered\n");
 	assert.equal(storage.fallbackRecovered, "recovered\n");
+	assert.equal(storage.workerFallback.machine, true);
+	assert.equal(storage.workerFallback.code, "E_STORAGE");
+	assert.match(storage.workerFallback.message, /cannot open storage "worker-fallback"/);
+	assert.match(storage.workerFallback.message, /NotFoundError|not attached|blocks/i);
+	assert.equal(storage.workerFallbackRemoved.name, "worker-fallback");
+	assert.equal(storage.workerFallbackDbAfterRemove, false);
 
 	// -----------------------------------------------------------------------
 	// Storage management: list, export, remove, import, archive validation
@@ -931,6 +1158,241 @@ async function runSuite(browser, target) {
 	assert.deepEqual(missingAlpine.leftovers, { meta: null, db: false });
 	assert.equal(missingAlpine.recovered, "clean\n");
 
+	// -----------------------------------------------------------------------
+	// CSP: blob workers allowed and blocked; auto falls back inline
+	// -----------------------------------------------------------------------
+	const cspErrors = [];
+	const cspNone = await context.newPage();
+	cspNone.on("pageerror", (error) => cspErrors.push(`csp-none pageerror: ${error.message}`));
+	cspNone.on("console", (message) => {
+		if (message.type() === "error") {
+			const text = message.text();
+			const expected =
+				/Content Security Policy|Content-Security-Policy|worker-src|Refused to load blob:/i.test(
+					text,
+				);
+			if (!expected) {
+				cspErrors.push(`csp-none console.error: ${text}`);
+			}
+		}
+	});
+	await cspNone.goto(`${baseUrl}csp-none.html`);
+	const cspNoneResult = await cspNone.evaluate(async () => {
+		const out = {};
+		const { Machine, createWebNocket, isMachineError } = await import("/index.mjs");
+		const errorOf = async (promise) => {
+			try {
+				await promise;
+				return null;
+			} catch (error) {
+				return {
+					machine: isMachineError(error),
+					code: error?.code ?? null,
+					message: String(error?.message ?? error),
+					hint: error?.hint ?? null,
+				};
+			}
+		};
+		const databases = async () =>
+			typeof indexedDB.databases === "function"
+				? (await indexedDB.databases()).map((entry) => entry.name ?? "")
+				: [];
+		const auto = await Machine.boot();
+		out.auto = {
+			transport: auto.info.transport,
+			uname: (await auto.exec("uname -s")).stdout,
+		};
+		await auto.stop();
+
+		const stored = await Machine.boot({ storage: { name: "csp-store" } });
+		try {
+			await stored.exec("sh", ["-c", "echo csp > /data/csp.txt"]);
+		} finally {
+			await stored.stop();
+		}
+		const resumed = await Machine.boot({ storage: { name: "csp-store" } });
+		try {
+			out.storage = {
+				transport: resumed.info.transport,
+				file: (await resumed.exec("cat /data/csp.txt")).stdout,
+			};
+		} finally {
+			await resumed.stop();
+		}
+
+		out.worker = await errorOf(
+			createWebNocket({ transport: "worker" }).Machine.boot({
+				storage: { name: "csp-worker-fail" },
+			}),
+		);
+		out.workerLeftovers = {
+			meta: localStorage.getItem("nocket:storage:csp-worker-fail"),
+			db: (await databases()).includes("kwdisk:nocket.csp-worker-fail-v1"),
+		};
+
+		const inline = await createWebNocket({ transport: "inline" }).Machine.boot();
+		try {
+			out.inline = {
+				transport: inline.info.transport,
+				uname: (await inline.exec("uname -s")).stdout,
+			};
+		} finally {
+			await inline.stop();
+		}
+		return out;
+	});
+	assert.deepEqual(cspNoneResult.auto, { transport: "inline", uname: "Linux\n" });
+	assert.deepEqual(cspNoneResult.storage, { transport: "inline", file: "csp\n" });
+	assert.equal(cspNoneResult.worker?.machine, true);
+	assert.equal(cspNoneResult.worker?.code, "E_UNSUPPORTED");
+	assert.match(cspNoneResult.worker?.message ?? "", /Web Worker/);
+	assert.match(cspNoneResult.worker?.hint ?? "", /worker-src blob:/);
+	assert.match(cspNoneResult.worker?.hint ?? "", /transport: "inline"/);
+	assert.deepEqual(cspNoneResult.workerLeftovers, { meta: null, db: false });
+	assert.deepEqual(cspNoneResult.inline, { transport: "inline", uname: "Linux\n" });
+	await cspNone.close();
+
+	const cspBlob = await context.newPage();
+	const cspBlobErrors = [];
+	cspBlob.on("pageerror", (error) => cspBlobErrors.push(`csp-blob pageerror: ${error.message}`));
+	cspBlob.on("console", (message) => {
+		if (message.type() === "error") {
+			cspBlobErrors.push(`csp-blob console.error: ${message.text()}`);
+		}
+	});
+	await cspBlob.goto(`${baseUrl}csp-blob.html`);
+	const cspBlobResult = await cspBlob.evaluate(async () => {
+		const { Machine } = await import("/index.mjs");
+		const vm = await Machine.boot();
+		try {
+			return {
+				transport: vm.info.transport,
+				uname: (await vm.exec("uname -s")).stdout,
+			};
+		} finally {
+			await vm.stop();
+		}
+	});
+	assert.deepEqual(cspBlobResult, { transport: "messages", uname: "Linux\n" });
+	await cspBlob.close();
+	assert.deepEqual(cspErrors, []);
+
+	// -----------------------------------------------------------------------
+	// Cross-origin isolation: shared transport and multiple CPUs
+	// -----------------------------------------------------------------------
+	const coi = await context.newPage();
+	const coiErrors = [];
+	coi.on("pageerror", (error) => coiErrors.push(`coi pageerror: ${error.message}`));
+	coi.on("console", (message) => {
+		if (message.type() === "error") {
+			coiErrors.push(`coi console.error: ${message.text()}`);
+		}
+	});
+	await coi.goto(`${baseUrl}coi.html`);
+	const coiResult = await coi.evaluate(async () => {
+		const out = { isolated: crossOriginIsolated };
+		const { Machine } = await import("/index.mjs");
+		const vm = await Machine.boot({ cpus: 2 });
+		try {
+			out.info = {
+				transport: vm.info.transport,
+				cpus: vm.info.cpus,
+				memoryMiB: vm.info.memoryMiB,
+			};
+			out.nproc = (await vm.exec("nproc")).stdout.trim();
+		} finally {
+			await vm.stop();
+		}
+		return out;
+	});
+	assert.equal(coiResult.isolated, true);
+	assert.deepEqual(coiResult.info, {
+		transport: "shared",
+		cpus: 2,
+		memoryMiB: 512,
+	});
+	assert.equal(coiResult.nproc, "2");
+	await coi.close();
+	assert.deepEqual(cspBlobErrors, []);
+	assert.deepEqual(coiErrors, []);
+
+	// -----------------------------------------------------------------------
+	// Transport comparison: boot time and page responsiveness under guest CPU load
+	// -----------------------------------------------------------------------
+	const perf = await page.evaluate(async () => {
+		const { createWebNocket } = await import("/index.mjs");
+		const Inline = createWebNocket({ transport: "inline" }).Machine;
+		const WorkerMachine = createWebNocket({ transport: "worker" }).Machine;
+		const bootMs = async (MachineClass, options) => {
+			const started = performance.now();
+			const vm = await MachineClass.boot(options);
+			const elapsed = performance.now() - started;
+			await vm.stop();
+			return Math.round(elapsed);
+		};
+		const cpuLoad = async (MachineClass) => {
+			const vm = await MachineClass.boot();
+			try {
+				let ticks = 0;
+				let maxGapMs = 0;
+				let last = performance.now();
+				const timer = setInterval(() => {
+					const now = performance.now();
+					const gap = now - last;
+					if (gap > maxGapMs) {
+						maxGapMs = gap;
+					}
+					last = now;
+					ticks++;
+				}, 5);
+				const started = performance.now();
+				const result = await vm.exec("sh", ["-c", "timeout 1 yes > /dev/null 2>&1 || true"]);
+				const execMs = Math.round(performance.now() - started);
+				clearInterval(timer);
+				return {
+					execMs,
+					maxGapMs: Math.round(maxGapMs),
+					ticks,
+					exitCode: result.exitCode,
+					stdout: result.stdout,
+					stderr: result.stderr,
+				};
+			} finally {
+				await vm.stop();
+			}
+		};
+		return {
+			bootBaseInlineMs: await bootMs(Inline, { template: "@nocket/base" }),
+			bootBaseWorkerMs: await bootMs(WorkerMachine, { template: "@nocket/base" }),
+			bootAlpineInlineMs: await bootMs(Inline, { template: "@nocket/alpine" }),
+			bootAlpineWorkerMs: await bootMs(WorkerMachine, { template: "@nocket/alpine" }),
+			cpuInline: await cpuLoad(Inline),
+			cpuWorker: await cpuLoad(WorkerMachine),
+		};
+	});
+	assert.equal(perf.cpuInline.exitCode, 0);
+	assert.equal(perf.cpuWorker.exitCode, 0);
+	assert.ok(
+		perf.cpuWorker.execMs >= 900,
+		`guest CPU load ended too early: ${perf.cpuWorker.execMs} ms`,
+	);
+	assert.ok(
+		perf.cpuWorker.maxGapMs <= 100,
+		`worker page event loop stalled ${perf.cpuWorker.maxGapMs} ms during guest CPU load`,
+	);
+	assert.ok(
+		perf.cpuWorker.ticks >= 20,
+		`worker page received only ${perf.cpuWorker.ticks} timer ticks during guest CPU load`,
+	);
+	assert.ok(
+		perf.cpuWorker.ticks > perf.cpuInline.ticks,
+		`worker ticks (${perf.cpuWorker.ticks}) must exceed inline ticks (${perf.cpuInline.ticks})`,
+	);
+	assert.ok(
+		perf.cpuWorker.maxGapMs <= perf.cpuInline.maxGapMs + 10,
+		`worker max gap (${perf.cpuWorker.maxGapMs} ms) far exceeded inline (${perf.cpuInline.maxGapMs} ms)`,
+	);
+
 	assert.deepEqual(
 		pageErrors,
 		[],
@@ -942,6 +1404,7 @@ async function runSuite(browser, target) {
 		snapshotBytes: results.snapshot.bytes,
 		storage: storage.resumedRead.stdout.trim(),
 		alpine: alpine.info.template,
+		perf,
 	};
 }
 

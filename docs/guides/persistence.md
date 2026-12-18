@@ -166,7 +166,11 @@ match Node:
   disk, so files written in the guest and packages installed with `apk` (when a
   network backend is configured) persist across page reloads with the same
   storage name.
-- OPFS and dedicated-worker kernels are not used yet; the IndexedDB backend runs
-  inline on the page thread and works in all browsers that support Nocket JSPI.
-  See [`docs/research/2026-12-19-browser-worker-opfs.md`](../research/2026-12-19-browser-worker-opfs.md)
-  for the worker/OPFS research plan.
+- The kernel runs in a dedicated Web Worker by default (inline fallback when blob
+  workers are blocked or unavailable; see `packages/web/README.md` for CSP and
+  COOP/COEP notes), and attaches the same IndexedDB disk from the worker. Storage
+  probing, Web Locks, metadata, list/remove/export/import and archive codecs stay on
+  the page thread, so all existing `.nocket` archives remain compatible with Node.
+  OPFS storage is not used yet; see
+  [`docs/research/2026-12-19-browser-worker-opfs.md`](../research/2026-12-19-browser-worker-opfs.md)
+  for the Phase C OPFS plan.

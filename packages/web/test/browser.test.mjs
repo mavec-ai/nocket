@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import webPackage from "../package.json" with { type: "json" };
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = join(here, "..", "dist");
@@ -242,7 +243,7 @@ try {
 	});
 	assert.deepEqual(results.info, {
 		name: "nocket",
-		version: "0.2.0",
+		version: webPackage.version,
 		engine: "0.3.0-261211-8c60aa6",
 		template: "@nocket/base",
 		memoryMiB: 512,

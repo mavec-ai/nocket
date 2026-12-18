@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import packageJson from "../package.json" with { type: "json" };
 
 const SRC_CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const DIST_CLI = fileURLToPath(new URL("../dist/cli.mjs", import.meta.url));
@@ -66,7 +67,7 @@ test("nocket --help prints usage with examples and exits 0", async () => {
 test("nocket --version prints the package version", async () => {
 	const result = await runCli(["--version"]);
 	assert.equal(result.code, 0);
-	assert.equal(result.stdout, "0.2.0\n");
+	assert.equal(result.stdout, `${packageJson.version}\n`);
 	assert.equal(result.stderr, "");
 });
 

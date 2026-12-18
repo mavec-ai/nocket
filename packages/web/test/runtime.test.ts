@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createNocket, isMachineError, MachineError } from "@nocket/core";
+import packageJson from "../package.json" with { type: "json" };
 import { createWebRuntime } from "../src/runtime.ts";
 
 async function rejectsWith(promise: Promise<unknown>, code: string, pattern?: RegExp) {
@@ -21,7 +22,7 @@ async function rejectsWith(promise: Promise<unknown>, code: string, pattern?: Re
 test("web runtime reports its versions, capabilities and unsupported features", async () => {
 	const runtime = createWebRuntime();
 	assert.equal(runtime.name, "web");
-	assert.equal(runtime.version, "0.2.0");
+	assert.equal(runtime.version, packageJson.version);
 	assert.equal(runtime.engineVersion, "0.3.0-261211-8c60aa6");
 	assert.deepEqual(runtime.supports, {
 		storage: false,

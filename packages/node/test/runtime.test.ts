@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { MachineError } from "@nocket/core";
+import packageJson from "../package.json" with { type: "json" };
 import { createNodeRuntime, resolveCacheDir } from "../src/runtime.ts";
 
 const DEAD_PID = 2_147_483_646;
@@ -53,7 +54,7 @@ test("resolveCacheDir honors NOCKET_CACHE_DIR, XDG_CACHE_HOME and falls back to 
 test("node runtime exposes versions, capabilities and template helpers", () => {
 	const runtime = createNodeRuntime();
 	assert.equal(runtime.name, "node");
-	assert.equal(runtime.version, "0.2.0");
+	assert.equal(runtime.version, packageJson.version);
 	assert.equal(runtime.engineVersion, "0.3.0-261211-8c60aa6");
 	assert.deepEqual(runtime.supports, { storage: true, hostEndpoints: true });
 	assert.equal(typeof runtime.checkSupport, "function");

@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import packageJson from "../package.json" with { type: "json" };
 import { createNode, Machine, MachineError, MemoryFs, nodeFs } from "../src/index.ts";
 
 // Isolate nocket's cache (persistent storage, distro images) from the user's home.
@@ -96,7 +97,7 @@ test("base machine: boot, exec forms, stdin, non-zero exits and error mapping", 
 			{ ...vm.info },
 			{
 				name: "nocket",
-				version: "0.2.0",
+				version: packageJson.version,
 				engine: "0.3.0-261211-8c60aa6",
 				template: "@nocket/base",
 				memoryMiB: 512,

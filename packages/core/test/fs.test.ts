@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MemoryFs, type Fs, type FsAttr, type FsFile, type FsSource } from "unkernel";
+import { type Fs, type FsAttr, type FsFile, type FsSource, MemoryFs } from "unkernel";
 import { MachineError } from "../src/errors.ts";
 import { createFsApi, normalizeMounts } from "../src/fs.ts";
 
@@ -33,7 +33,14 @@ test("normalizeMounts wraps plain trees and keeps Fs instances", () => {
 	});
 	assert.equal(mounts.get("/data")?.constructor.name, "MemoryFs");
 	assert.equal((mounts.get("/shared") as MemoryFs).readText("/a.txt"), "A");
-	assert.equal(dec.decode(mounts.get("/data")?.constructor === MemoryFs ? (mounts.get("/data") as MemoryFs).readFile("/sub/c.txt") : undefined), "C");
+	assert.equal(
+		dec.decode(
+			mounts.get("/data")?.constructor === MemoryFs
+				? (mounts.get("/data") as MemoryFs).readFile("/sub/c.txt")
+				: undefined,
+		),
+		"C",
+	);
 	assert.ok(mounts.has("/work"));
 });
 

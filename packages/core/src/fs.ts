@@ -6,7 +6,7 @@
  * outside a mount is `E_PATH`. Plain object trees are wrapped in `MemoryFs`.
  */
 
-import { MemoryFs, type Fs, type FsFile, type FsSource, type FsTree } from "unkernel";
+import { type Fs, type FsFile, type FsSource, type FsTree, MemoryFs } from "unkernel";
 import { MachineError } from "./errors.ts";
 import { normalizeGuestPath, resolveMount } from "./path.ts";
 
@@ -64,17 +64,26 @@ export function normalizeMounts(user?: Record<string, FsSource>): NormalizedMoun
 	const mounts = new Map<string, Fs>();
 	if (user !== undefined) {
 		if (!isPlainObject(user)) {
-			throw optionError("mounts must be an object mapping guest paths to filesystems", 'Example: mounts: { "/data": { "a.txt": "A" } }');
+			throw optionError(
+				"mounts must be an object mapping guest paths to filesystems",
+				'Example: mounts: { "/data": { "a.txt": "A" } }',
+			);
 		}
 		for (const [key, value] of Object.entries(user)) {
 			let root: string;
 			try {
 				root = normalizeGuestPath(key);
 			} catch {
-				throw optionError(`invalid mount path: ${JSON.stringify(key)}`, 'Mount paths must be absolute, for example "/data".');
+				throw optionError(
+					`invalid mount path: ${JSON.stringify(key)}`,
+					'Mount paths must be absolute, for example "/data".',
+				);
 			}
 			if (root === "/") {
-				throw optionError('mount path "/" is not allowed', "Mount a subdirectory instead, for example /work or /data.");
+				throw optionError(
+					'mount path "/" is not allowed',
+					"Mount a subdirectory instead, for example /work or /data.",
+				);
 			}
 			if (mounts.has(root)) {
 				throw optionError(`duplicate mount path: ${root}`);
@@ -117,7 +126,11 @@ function messageOf(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-function mapFsError(error: unknown, action: "read" | "write" | "list", guestPath: string): MachineError {
+function mapFsError(
+	error: unknown,
+	action: "read" | "write" | "list",
+	guestPath: string,
+): MachineError {
 	if (error instanceof MachineError) {
 		return error;
 	}
@@ -127,7 +140,9 @@ function mapFsError(error: unknown, action: "read" | "write" | "list", guestPath
 		case "ENOENT":
 		case "ENOTDIR":
 			if (action === "write") {
-				return new MachineError("E_IO", `cannot write ${guestPath}: ${messageOf(error)}`, { cause });
+				return new MachineError("E_IO", `cannot write ${guestPath}: ${messageOf(error)}`, {
+					cause,
+				});
 			}
 			return new MachineError("E_NOT_FOUND", `not found: ${guestPath}`, { cause });
 		case "EISDIR":
@@ -255,7 +270,10 @@ export function createFsApi(mounts: ReadonlyMap<string, Fs>): FsApi {
 				}
 			}
 			if (exists && attrType !== "file") {
-				throw new MachineError("E_IO", `cannot write ${guestPath}: ${attrType === "dir" ? "is a directory" : `not a regular file (${attrType})`}`);
+				throw new MachineError(
+					"E_IO",
+					`cannot write ${guestPath}: ${attrType === "dir" ? "is a directory" : `not a regular file (${attrType})`}`,
+				);
 			}
 			await ensureParents(match.fs, match.rel);
 			let file: FsFile;
@@ -280,7 +298,10 @@ export function createFsApi(mounts: ReadonlyMap<string, Fs>): FsApi {
 					const slice = bytes.subarray(offset, Math.min(offset + WRITE_CHUNK, bytes.length));
 					const written = await file.write(offset, slice);
 					if (typeof written !== "number" || written <= 0 || written > slice.length) {
-						throw new MachineError("E_IO", `write failed on ${guestPath}: ${String(written)} bytes written`);
+						throw new MachineError(
+							"E_IO",
+							`write failed on ${guestPath}: ${String(written)} bytes written`,
+						);
 					}
 					offset += written;
 				}

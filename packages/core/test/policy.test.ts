@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { NetBackend } from "unkernel";
 import { blockedBackend } from "../src/backend.ts";
 import { MachineError } from "../src/errors.ts";
-import { compilePolicy, type NetworkPolicyRule, policyFor } from "../src/policy.ts";
+import { compilePolicy, policyFor } from "../src/policy.ts";
 
 type PolicyInfo = Parameters<ReturnType<typeof compilePolicy>>[0];
 type ConnectionEvents = Parameters<NetBackend["connect"]>[1];

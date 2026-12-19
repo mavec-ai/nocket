@@ -576,9 +576,11 @@ lists named storages, exports/imports `.nocket` archives (IndexedDB or OPFS targ
 removes storages after confirmation, and migrates `demo` one way to OPFS with
 progress; private-like contexts such as ephemeral WebKit degrade to the typed
 `E_UNSUPPORTED` hint while keeping IndexedDB intact.
-The root `vercel.json` builds it with `bun run build:demo` and serves
-`apps/demo/dist`. Because it imports the built `dist/index.mjs` directly, it also
-dogfoods the raw browser bundle (relative assets, MIME types and Range requests).
+The `Demo Pages` workflow builds it with `bun run build:demo` and deploys
+`apps/demo/dist` to GitHub Pages; the root `vercel.json` remains an alternative
+static host config. Because it imports the built `dist/index.mjs` directly, it
+also dogfoods the raw browser bundle (relative assets, MIME types and Range
+requests).
 
 ### 7.12 Tooling & repository
 

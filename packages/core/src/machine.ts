@@ -35,6 +35,7 @@ import type {
 	RuntimeDownloadProgress,
 	RuntimeEndpointTarget,
 	RuntimeStorageLease,
+	RuntimeStorageOpenContext,
 	StorageMetadata,
 } from "./runtime.ts";
 import {
@@ -739,6 +740,16 @@ function buildCreateKernelOptions(
 	return options;
 }
 
+function storageOpenContext(runtime: Runtime, boot: NormalizedBoot): RuntimeStorageOpenContext {
+	const customBackend = typeof boot.net === "object";
+	const policyOnBackend =
+		boot.policy !== undefined &&
+		boot.net !== "off" &&
+		(typeof boot.net === "object" ||
+			(boot.net === "auto" && typeof runtime.defaultNet === "function"));
+	return { customNet: customBackend || policyOnBackend };
+}
+
 async function prepareRuntimeState(
 	runtime: Runtime,
 	boot: NormalizedBoot,
@@ -803,7 +814,11 @@ async function prepareRuntimeState(
 			throw unsupportedStorage(runtime);
 		}
 		try {
-			storageLease = await storage.open(storageName, { base, template: templateName });
+			storageLease = await storage.open(
+				storageName,
+				{ base, template: templateName },
+				storageOpenContext(runtime, boot),
+			);
 		} catch (error) {
 			throw toMachineError(error, { action: "storage" });
 		}
@@ -1412,10 +1427,14 @@ function createMachineClass(runtime: Runtime): MachineConstructor {
 					throw unsupportedStorage(ctx.runtime);
 				}
 				try {
-					lease = await storage.open(ctx.storageName, {
-						base: ctx.storageBase,
-						template: ctx.storageTemplate,
-					});
+					lease = await storage.open(
+						ctx.storageName,
+						{
+							base: ctx.storageBase,
+							template: ctx.storageTemplate,
+						},
+						storageOpenContext(ctx.runtime, ctx.boot),
+					);
 				} catch (error) {
 					throw toMachineError(error, { action: "storage" });
 				}

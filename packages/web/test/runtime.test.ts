@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createNocket, isMachineError, MachineError } from "@nocket/core";
 import packageJson from "../package.json" with { type: "json" };
-import { createWebNocket } from "../src/index.ts";
+import { createWebNocket, migrateStorage } from "../src/index.ts";
 import { ALPINE_IMAGE_SHA256, createWebRuntime } from "../src/runtime.ts";
 import { probeBlobWorker } from "../src/worker.ts";
 
@@ -120,6 +120,39 @@ test("web runtime validates its transport option", () => {
 			return true;
 		},
 	);
+});
+
+test("web runtime validates storage backend and migration options", () => {
+	assert.throws(
+		() => createWebRuntime({ storageBackend: "bogus" as never }),
+		(error: unknown) => {
+			assert.ok(error instanceof MachineError);
+			assert.equal(error.code, "E_OPTION");
+			assert.match(error.message, /storageBackend must be "idb" or "opfs"/);
+			return true;
+		},
+	);
+	assert.throws(
+		() => createWebRuntime({ migrateToOpfs: "yes" as never }),
+		(error: unknown) => {
+			assert.ok(error instanceof MachineError);
+			assert.equal(error.code, "E_OPTION");
+			assert.match(error.message, /migrateToOpfs must be a boolean/);
+			return true;
+		},
+	);
+	assert.throws(
+		() => createWebRuntime({ onStorageMigrationProgress: 1 as never }),
+		(error: unknown) => {
+			assert.ok(error instanceof MachineError);
+			assert.equal(error.code, "E_OPTION");
+			assert.match(error.message, /onStorageMigrationProgress must be a function/);
+			return true;
+		},
+	);
+	const runtime = createWebRuntime({ storageBackend: "opfs", migrateToOpfs: true });
+	assert.equal(typeof runtime.storageController.migrate, "function");
+	assert.equal(typeof migrateStorage, "function");
 });
 
 test("createWebNocket builds machines with an explicit transport", async () => {

@@ -20,6 +20,7 @@ import type {
 	RuntimeEndpointTarget,
 	RuntimeStorage,
 	RuntimeStorageLease,
+	RuntimeStorageOpenContext,
 	RuntimeSupports,
 	StorageCreate,
 	StorageMetadata,
@@ -419,6 +420,7 @@ export interface FakeStorageCall {
 	op: "inspect" | "open";
 	name: string;
 	create?: StorageCreate;
+	context?: RuntimeStorageOpenContext;
 }
 
 export interface FakeRuntimeOptions {
@@ -527,8 +529,17 @@ export class FakeRuntime implements Runtime {
 				const record = runtime.storageRecords.get(name);
 				return record === undefined ? undefined : metaFor(record);
 			},
-			async open(name: string, create: StorageCreate): Promise<RuntimeStorageLease> {
-				runtime.storageCalls.push({ op: "open", name, create: { ...create } });
+			async open(
+				name: string,
+				create: StorageCreate,
+				context?: RuntimeStorageOpenContext,
+			): Promise<RuntimeStorageLease> {
+				runtime.storageCalls.push({
+					op: "open",
+					name,
+					create: { ...create },
+					...(context !== undefined ? { context: { ...context } } : {}),
+				});
 				if (runtime.storageOpenError !== undefined) {
 					throw runtime.storageOpenError;
 				}

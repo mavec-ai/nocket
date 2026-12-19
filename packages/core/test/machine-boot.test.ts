@@ -314,6 +314,54 @@ test("policy wraps the network backend (and only when set)", async () => {
 	assert.notEqual(net, customBackend, "policy must wrap the backend");
 });
 
+test("storage: open receives customNet context for custom backends/policies", async () => {
+	const customBackend: NetBackend = {
+		connect: () => {
+			throw new Error("not used");
+		},
+		lookup: () => Promise.resolve([]),
+	};
+	const custom = new FakeRuntime();
+	await bootWith(custom, { net: customBackend, storage: { name: "work" } });
+	assert.deepEqual(custom.storageCalls.find((call) => call.op === "open")?.context, {
+		customNet: true,
+	});
+
+	const policyDefault = new FakeRuntime();
+	await bootWith(policyDefault, {
+		policy: { allow: ["example.com"] },
+		storage: { name: "work" },
+	});
+	assert.equal(
+		policyDefault.storageCalls.find((call) => call.op === "open")?.context?.customNet,
+		true,
+	);
+
+	const offPolicy = new FakeRuntime();
+	await bootWith(offPolicy, {
+		net: "off",
+		policy: { allow: ["example.com"] },
+		storage: { name: "work" },
+	});
+	assert.equal(
+		offPolicy.storageCalls.find((call) => call.op === "open")?.context?.customNet,
+		false,
+	);
+
+	const plain = new FakeRuntime();
+	await bootWith(plain, { storage: { name: "work" } });
+	assert.equal(plain.storageCalls.find((call) => call.op === "open")?.context?.customNet, false);
+
+	const restored = new FakeRuntime();
+	const vm = await bootWith(restored, { net: customBackend, storage: { name: "work" } });
+	const snapshot = await vm.snapshot();
+	restored.storageCalls.length = 0;
+	await vm.restore(snapshot);
+	assert.deepEqual(restored.storageCalls.find((call) => call.op === "open")?.context, {
+		customNet: true,
+	});
+});
+
 test("BootError stages map to E_UNSUPPORTED / E_BOOT and distro fetch errors to E_TEMPLATE", async () => {
 	const supportRuntime = new FakeRuntime({
 		kernelFactory: () => {

@@ -42,7 +42,7 @@
 		"build": "tsdown && node scripts/copy-assets.mjs",
 		"typecheck": "tsc --noEmit -p tsconfig.json",
 		"test:unit": "node --test test/runtime.test.ts",
-		"test:browser": "node test/browser.test.mjs",
+		"test:browser": "node test/browser.test.mjs && node test/opfs.test.mjs",
 		"test": "node --test test/runtime.test.ts"
 	},
 	"dependencies": {

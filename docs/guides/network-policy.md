@@ -11,7 +11,11 @@
   `NetBackend`/policy closures run on the inline page-thread transport (auto
   selects inline automatically for them); `createWebNocket({ transport: "worker" })`
   rejects them with `E_UNSUPPORTED` because function backends cannot cross into a
-  worker. The default network-off browser machines run in the worker.
+  worker. The default network-off browser machines run in the worker. OPFS storages
+  also require the worker transport, so custom network backends/policies cannot use
+  an OPFS storage; use the default IndexedDB backend for network-enabled browser
+  machines (and export/import a copy with `backend: "idb"` if a storage is already
+  on OPFS).
 - `net: "off"` boots without a network device at all.
 - `net: <NetBackend>` uses your own backend. A user backend passed to
   `Machine.boot` is wrapped per kernel in a managed facade: the engine closing

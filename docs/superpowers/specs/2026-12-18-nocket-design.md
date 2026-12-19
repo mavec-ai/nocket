@@ -42,8 +42,8 @@ everything else an extension._
 - IPv6, inbound connections, Windows-specific testing.
 - Built-in package recipes (`python-node`, `ffmpeg`, …), template snapshot caches and
   package markers — removed in 0.2.0.
-- OPFS browser storage, host sockets in the browser, and native mobile shells
-  (M2/M3: Android library, iOS Swift Package, RN, Flutter).
+- Host sockets in the browser and native mobile shells (M2/M3: Android library,
+  iOS Swift Package, RN, Flutter).
 
 ## 4. Anti-goals
 
@@ -199,7 +199,10 @@ Unknown boot options and unknown `storage`/template-reference fields are rejecte
   `createEndpoint?()`, `cacheDir?()`, `storage?` — and, on the Node runtime,
   `templateInstalled()`, `installTemplate()`, `removeTemplate()`.
 - `RuntimeStorage`: `inspect(name)` → `{ name, base, template } | undefined` (never
-  locks) and `open(name, { base, template })` → `RuntimeStorageLease { disks, info, release() }`.
+  locks) and `open(name, { base, template }, context?)` → `RuntimeStorageLease { disks, info, release() }`.
+  `context` is optional `{ customNet: boolean }` describing the boot's network mode so
+  a runtime can reject/migrate storage before a kernel starts (web uses it to avoid
+  migrating/creating OPFS storage on inline custom-net boots).
 - There is no template snapshot store and no recipe/marker machinery in the contract.
 
 ### 7.3 Templates
@@ -306,21 +309,33 @@ bundle (`datadisk` template via `createImageFromKwsparse`). Layout in the Node r
 - Base shell: the data disk is mounted at `/data` (writable by root; default user via
   `sudo`). Alpine: the data disk also carries the root overlay under
   `/data/distros/alpine/`, so installed packages persist.
-- **Browser (`@nocket/web`):** `supports.storage === true`; storages use the engine's
-  IndexedDB data disk (`{ kind: "data", template: "bundled", name: "nocket.<name>",
-  version: "v1" }`, database `kwdisk:nocket.<name>-v1`), metadata in `localStorage`
-  under `nocket:storage:<name>` (same version/name/base/template/createdAt schema), and
-  a Web Lock plus an in-tab held set as the exclusive lock (released on `stop()` or tab
-  close). `inspect()`/`open()` probe the IndexedDB metadata read-only without creating
-  it and apply the same missing/orphan/corrupt/mismatch/in-use `E_STORAGE` rules. A new
-  storage's metadata is committed only after the kernel booted and the disk verified;
-  failed first boots delete the partial database and leave no metadata. Engine
-  fallback-to-memory log lines are turned into `E_STORAGE` instead of silently degrading.
-  Storage is scoped to the browser origin; no files or lock files exist. The kernel
-  runs in a dedicated Web Worker by default (`transport: "auto"`; inline fallback
-  when blob workers are blocked/unavailable) and attaches the same IndexedDB disk
-  from the worker; storage probing/locks/metadata/archives stay on the page thread.
-  OPFS storage is not used yet (research: `docs/research/2026-12-19-browser-worker-opfs.md`).
+- **Browser (`@nocket/web`):** `supports.storage === true`. Storages use an engine data
+  disk in **IndexedDB** (default) or **OPFS** (opt-in via
+  `createWebNocket({ storageBackend: "opfs" })` for new storages/imports):
+  `{ kind: "data", template: "bundled", name: "nocket.<name>", version, backend }`.
+  New storages/imports use a unique generation (`v1@<16 hex>`) so staged replacement is
+  atomic; legacy/migrated disks keep `v1`. Metadata in `localStorage` under
+  `nocket:storage:<name>` is record version 2 (`version, name, base, template,
+  createdAt, backend, diskName, diskVersion`); version 1 records are still read as
+  IndexedDB `kwdisk:nocket.<name>-v1`. A Web Lock plus an in-tab held set is the
+  exclusive lock (released on `stop()`/tab close). `inspect()`/`open()` probe the
+  recorded backend disk read-only and apply the same
+  missing/orphan/corrupt/mismatch/in-use `E_STORAGE` rules; orphan discovery covers
+  IndexedDB databases (legacy/generation) and OPFS directories under `kwdisk/`. New
+  storage metadata is committed only after the kernel booted and the disk verified;
+  failed first boots delete the partial IndexedDB database/OPFS directory and leave no
+  metadata. Engine fallback-to-memory log lines (including forwarded worker logs) turn
+  into `E_STORAGE` instead of silently degrading. OPFS requires a secure context,
+  browser OPFS, the Web Worker transport and no custom net/policy; otherwise explicit
+  OPFS usage fails early with `E_UNSUPPORTED` and an IndexedDB hint (never silent
+  fallback). Legacy IDB→OPFS migration is one-way, preserves disk id/uid/gen so
+  snapshots resume, checks `navigator.storage.estimate()` quota, and switches metadata
+  atomically (old storage untouched on failure). Storage is scoped to the browser
+  origin; no files or lock files exist. The kernel runs in a dedicated Web Worker by
+  default (`transport: "auto"`; inline fallback when blob workers are
+  blocked/unavailable) and attaches the IndexedDB/OPFS disk from the worker; storage
+  probing/locks/metadata/archives/OPFS page-thread codec/migration stay on the page
+  thread.
 
 #### Storage management and backup
 
@@ -342,15 +357,19 @@ bundle (`datadisk` template via `createImageFromKwsparse`). Layout in the Node r
   storage unless `force`, and restores old files if a forced swap fails. The CLI
   exposes `nocket storage list|remove|export|import` with `--json`, `--name`,
   `--force`.
-- Browser (`@nocket/web`): exports `listStorages()`, `removeStorage(name)`,
-  `exportStorage(name)` (returns a `.nocket` archive `Blob`) and
-  `importStorage(archive, { name?, force? })` (accepts Blob/ArrayBuffer/Uint8Array)
-  backed by IndexedDB `IdbStore`, Web Crypto, CompressionStream/DecompressionStream
-  and the same archive format, so archives move between Node and browser. Imports
-  validate/decode the whole archive before replacing anything; failed imports remove
-  partial metadata/DB and restore previous metadata. Browser list includes orphan
-  IndexedDB disks discovered via `indexedDB.databases()` and in-use status from Web
-  Locks (`navigator.locks.query()` + same-tab held set).
+- Browser (`@nocket/web`): exports `listStorages()` (statuses + `backend`),
+  `removeStorage(name)` (all IDB/OPFS artifacts + metadata; labels `kwdisk:<id>` /
+  `kwdisk/<id>`), `exportStorage(name)` (from IDB or OPFS via page-thread extent
+  reader/Web Crypto/CompressionStream), `importStorage(archive, { name?, force?,
+  backend? })` (validates whole archive, stages a new disk generation in the target
+  backend, swaps metadata last, cleans old artifacts, removes staging on failure),
+  and `migrateStorage(name, { onProgress? })` plus boot option
+  `createWebNocket({ migrateToOpfs: true, onStorageMigrationProgress })`. Archives use
+  the shared `NOCKET-STORAGE-BACKUP 1` format and are cross-runtime Node↔browser
+  (including OPFS) compatible. Browser list includes orphan IDB/OPFS artifacts and
+  in-use status from Web Locks (`navigator.locks.query()` + same-tab held set). The
+  page-thread OPFS codec (`opfs.ts`) reads/writes engine-compatible `KWOPFSH1` header
+  slots plus extent files and validates layout strictly.
 
 ### 7.5 Snapshots, restore, reset, stop
 
@@ -525,7 +544,11 @@ works) or `"inline"`. Explicit `transport: "worker"` rejects with `E_UNSUPPORTED
 and an actionable CSP/inline hint when workers cannot start; explicit `"inline"`
 always runs on the page thread. Custom `NetBackend`/policy closures cannot cross into
 a worker: auto uses inline for them, explicit worker rejects with `E_UNSUPPORTED`.
-Storage remains IndexedDB on the page and in the worker (OPFS is Phase C).
+Storage is IndexedDB by default or opt-in OPFS (`storageBackend: "opfs"`, worker
+transport + secure context + no custom net; atomic imports + one-way snapshot-safe
+`migrateStorage()`/`migrateToOpfs` with progress/quota checks; legacy v1 metadata
+still supported; default remains IDB for compatibility/private contexts/network
+backends).
 `@nocket/alpine` boots the bundled same-origin image (`dist/alpine.erofs`, Range
 requests required); `template: { url }` cold-boots a hosted distro image, and image
 load failures map to `E_TEMPLATE` with a Range/CORS hint (`BootError` stage/`distro:`
@@ -538,6 +561,9 @@ runtime with `E_UNSUPPORTED`. The build emits `dist/index.mjs` (with chunks,
 `unkernel` inlined) plus `dist/unkernel.wasm` and `dist/alpine.erofs` next to it;
 browser usage is one module import from `dist/`. Browser tests cover worker and
 inline transports, CSP `worker-src blob:` / `worker-src 'none'` fallback+error,
+OPFS boot/list/remove/export/import/migration/atomic rollback/legacy v1, persistent
+WebKit OPFS contexts plus ephemeral private-like IDB fallback, cross-runtime Node↔OPFS
+archives and IDB/OPFS performance comparisons in Chrome/Firefox/WebKit,
 COOP/COEP shared transport and 2 CPUs, custom mounts/expose fetch, storage/archive
 round-trips and a responsiveness comparison in Chrome/Firefox/WebKit.
 
@@ -629,11 +655,11 @@ vercel.json     Vercel config: build:demo + output apps/demo/dist
   storage list/remove/export/import with `.nocket` archives in Node CLI/SDK and
   `@nocket/web`; browser worker/OPFS research doc.
 - **M2 next — Browser parity & Android:** IndexedDB persistent storage (Web Locks,
-  metadata), storage backups, bundled same-origin Alpine image and worker-hosted
-  kernel with inline fallback (Phase B) in `@nocket/web` are implemented; remaining:
-  OPFS storage (Phase C, see `docs/research/2026-12-19-browser-worker-opfs.md`),
-  Kotlin library, headless WebView host with COOP/COEP, native socket `NetBackend`
-  over a socket bridge, lifecycle snapshot/resume.
+  metadata), storage backups, bundled same-origin Alpine image, worker-hosted kernel
+  with inline fallback (Phase B) and opt-in OPFS storage with atomic imports and
+  snapshot-safe IDB→OPFS migration (Phase C) in `@nocket/web` are implemented;
+  remaining: Kotlin library, headless WebView host with COOP/COEP, native socket
+  `NetBackend` over a socket bridge, lifecycle snapshot/resume.
 - **M3 — iOS:** Swift Package (`WKWebView`, `WKURLSchemeHandler`, `Network.framework`
   backend).
 - **M4 — Extensions & wrappers:** community templates under `@user/*`, plugin API,
@@ -650,11 +676,14 @@ vercel.json     Vercel config: build:demo + output apps/demo/dist
   requests required), and `{ url, sha256 }` / `{ path }` allow self-hosted images. If
   engine or host constraints require it, the browser default can move to a CDN URL by
   changing one constant and hosting the same verified file.
-- Storage metadata is a versioned on-disk format (`version: 1`); future format changes
-  must migrate or reject cleanly (never silently reinterpret).
-- Browser storage is IndexedDB (origin-scoped; worker-hosted kernel with inline
-  fallback); OPFS storage, cross-tab coordination beyond Web Locks and any further
-  backup/export extensions are future work.
+- Storage metadata is versioned (browser record v2; v1 legacy read compatibility;
+  archives fixed at `NOCKET-STORAGE-BACKUP 1`); future format changes must migrate or
+  reject cleanly (never silently reinterpret).
+- Browser storage is origin-scoped with IndexedDB default and opt-in OPFS
+  (worker-hosted kernel with inline fallback); OPFS requires worker/secure/no-custom-
+  net contexts and migration is one-way (export/import copy for downgrade). Cross-tab
+  coordination beyond Web Locks and further backup/export extensions remain future
+  work.
 - The browser bundle carries `alpine.erofs` (~4 MB), which requires a Range-capable
   static host; servers that ignore `Range` fail Alpine boot with a typed `E_TEMPLATE`
   hint. `@nocket/base` needs no image. `apps/demo` is configured for Vercel static
@@ -663,8 +692,8 @@ vercel.json     Vercel config: build:demo + output apps/demo/dist
   `apps/demo/README.md`).
 - `@nocket/mcp` is a new npm package: its trusted publisher must be configured
   on npm before the first automated publish (like the other packages).
-- OPFS storage is the next browser milestone (Phase C); the worker-hosted kernel with
-  IndexedDB storage and inline fallback is implemented (Phase B), and storage
-  archives remain the supported backup path
-  (`docs/research/2026-12-19-browser-worker-opfs.md`).
+- Browser Phase B (worker-hosted kernel, inline fallback) and Phase C (opt-in OPFS
+  storage, atomic imports, one-way snapshot-safe migration, cross-runtime archives)
+  are implemented; the default stays IndexedDB. Storage archives remain the portable
+  backup path (`docs/research/2026-12-19-browser-worker-opfs.md`).
 - Native shells are honestly out of current scope.

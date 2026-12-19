@@ -146,14 +146,17 @@ async function runDemoSuite(browser, target) {
 					? (await indexedDB.databases()).map((entry) => entry.name ?? "")
 					: null,
 		}));
-		assert.equal(stored.meta?.version, 1);
+		assert.equal(stored.meta?.version, 2);
+		assert.equal(stored.meta?.backend, "idb");
 		assert.equal(stored.meta?.name, "demo");
 		assert.equal(stored.meta?.base, "alpine");
 		assert.equal(stored.meta?.template, "@nocket/alpine");
+		assert.equal(stored.meta?.diskName, "nocket.demo");
+		assert.match(stored.meta?.diskVersion ?? "", /^v1@[0-9a-f]{16}$/);
 		assert.ok(Number.isFinite(Date.parse(stored.meta?.createdAt)));
 		if (stored.dbs !== null) {
 			assert.ok(
-				stored.dbs.includes("kwdisk:nocket.demo-v1"),
+				stored.dbs.includes(`kwdisk:nocket.demo-${stored.meta.diskVersion}`),
 				"storage database must exist after boot",
 			);
 		}
@@ -332,7 +335,7 @@ async function runDemoSuite(browser, target) {
 			assert.equal(leftovers.meta, null, "failed first boot must not write metadata");
 			if (leftovers.dbs !== null) {
 				assert.ok(
-					!leftovers.dbs.includes("kwdisk:nocket.demo-v1"),
+					!leftovers.dbs.some((name) => name.startsWith("kwdisk:nocket.demo-")),
 					"failed first boot must clean up its IndexedDB database",
 				);
 			}

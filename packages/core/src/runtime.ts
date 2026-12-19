@@ -52,6 +52,12 @@ export interface RuntimeStorageLease {
 	release(): Promise<void>;
 }
 
+/** Boot facts a runtime may use when opening persistent storage. */
+export interface RuntimeStorageOpenContext {
+	/** True when the boot uses a custom network backend or policy. */
+	readonly customNet: boolean;
+}
+
 /**
  * Persistent machine storage (data disks). A storage belongs to one base;
  * `open()` atomically locks it, validates or creates metadata, and rejects
@@ -60,7 +66,11 @@ export interface RuntimeStorageLease {
 export interface RuntimeStorage {
 	/** Read metadata without locking; `undefined` when the storage does not exist. */
 	inspect(name: string): Promise<StorageMetadata | undefined>;
-	open(name: string, create: StorageCreate): Promise<RuntimeStorageLease>;
+	open(
+		name: string,
+		create: StorageCreate,
+		context?: RuntimeStorageOpenContext,
+	): Promise<RuntimeStorageLease>;
 }
 
 export interface RuntimeEndpointTarget {

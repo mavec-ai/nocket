@@ -132,45 +132,76 @@ image itself backed up alongside its storage files.
 ## Browser storage (`@nocket/web`)
 
 In the browser a named storage is an engine data disk kept in **IndexedDB**
-(`kwdisk:nocket.<name>-v1`). Metadata is stored in `localStorage` under
-`nocket:storage:<name>` as `{ version: 1, name, base, template, createdAt }`, and
-an exclusive **Web Lock** (`nocket:storage:<name>`) plus an in-tab set keep two
-machines or tabs from opening the same storage at once. The storage semantics
-match Node:
+(default) or **OPFS** (opt-in). Metadata is stored in `localStorage` under
+`nocket:storage:<name>`; record version 2 is
+`{ version: 2, name, base, template, createdAt, backend, diskName, diskVersion }`
+and legacy version 1 records are read as IndexedDB `kwdisk:nocket.<name>-v1`.
+New storages/imports use a unique disk generation (`nocket.<name>-v1@<16 hex>`,
+database `kwdisk:nocket.<name>-v1@<16 hex>` or OPFS directory
+`kwdisk/nocket.<name>-v1@<16 hex>`) so forced imports/replacements can stage a new
+disk before switching metadata; legacy and migrated disks keep `nocket.<name>-v1`
+so snapshots keep matching disk identity. An exclusive **Web Lock**
+(`nocket:storage:<name>`) plus an in-tab set keep two machines or tabs from opening
+the same storage at once. The storage semantics match Node:
 
 - The same name rules, `storage: "persist"` base naming (`base`/`alpine`/`custom`),
   resume-without-template behavior and base/template mismatch `E_STORAGE` errors
   apply.
 - Metadata is validated on `inspect()`/`open()`: corrupt or invalid metadata,
-  metadata whose IndexedDB disk is missing, and an IndexedDB disk without metadata
-  are reported as `E_STORAGE` with a hint — never silently recreated.
-- A new storage's metadata is written only after the kernel booted and the
-  IndexedDB disk was initialized and verified; a failed first boot removes the
-  partial disk and leaves no metadata. If the engine cannot attach the disk
-  (private mode, quota, incompatible data), the boot fails with `E_STORAGE`
+  metadata whose disk is missing, and a disk without metadata are reported as
+  `E_STORAGE` with a hint — never silently recreated. Orphan discovery covers
+  IndexedDB databases (legacy and generation names) and OPFS directories under
+  `kwdisk/`.
+- A new storage's metadata is written only after the kernel booted and the disk was
+  initialized and verified; a failed first boot removes the partial IndexedDB
+  database or OPFS directory and leaves no metadata. If the engine cannot attach the
+  disk (private mode, quota, incompatible data), the boot fails with `E_STORAGE`
   instead of silently falling back to memory.
+- **Backends:** `createWebNocket({ storageBackend: "opfs" })` selects OPFS for new
+  storages/imports; the default is `"idb"`. Existing storages keep their recorded
+  backend. OPFS requires a secure context, browser OPFS support, the Web Worker
+  transport and no custom network backend/policy; where unavailable it fails early
+  with `E_UNSUPPORTED` and a hint to use IndexedDB. Inline/CSP-blocked/private-like
+  contexts keep working on the default IndexedDB backend (WebKit ephemeral contexts
+  refuse OPFS like private windows and are covered by tests).
+- **Migration (one way, explicit):** `migrateStorage(name, { onProgress })` copies an
+  IndexedDB storage into an OPFS disk with the same disk id, uid and write generation,
+  checks browser quota (`E_STORAGE` with hint/old storage untouched when insufficient),
+  switches metadata atomically, and deletes the old IndexedDB database; snapshots
+  taken before migration restore on the OPFS disk. Boot-time migration is available
+  behind `createWebNocket({ migrateToOpfs: true, onStorageMigrationProgress })`; it is
+  rejected before touching anything for custom-net/inline boots. To move back from
+  OPFS, export the storage and import a copy with `backend: "idb"` under a new name.
 - Storage is scoped to the **browser origin** and is not shared across browsers,
   profiles or devices. Clearing site data deletes it.
 - Browser storage management is exported from `@nocket/web`:
-  `listStorages()` (statuses `ready`, `in-use`, `corrupt`, `missing-disk`,
-  `orphan`), `removeStorage(name)` (deletes the IndexedDB database and metadata;
-  refused while a Web Lock is held), `exportStorage(name)` (returns a `.nocket`
-  archive `Blob`) and `importStorage(archive, { name?, force? })` (accepts
-  `Blob | ArrayBuffer | Uint8Array`). Archives use the same format as the Node
-  CLI, and imports validate and decode the whole archive before touching an
-  existing storage; failed imports remove partial metadata/databases, and
-  `force` replaces only after validation. There is no snapshot helper for
-  browser storages (snapshots are RAM checkpoints of a live machine, not a
-  backup format).
+  - `listStorages()` returns statuses `ready`, `in-use`, `corrupt`, `missing-disk`,
+    `orphan` plus `backend: "idb" | "opfs"` (for orphans when one artifact type).
+  - `removeStorage(name)` deletes every disk artifact for that name — IndexedDB
+    databases (legacy and generations) and OPFS directories — plus metadata; refused
+    while a Web Lock is held. Removed labels are `kwdisk:<diskId>` for IndexedDB and
+    `kwdisk/<diskId>` for OPFS.
+  - `exportStorage(name)` returns a `.nocket` archive `Blob` from either backend.
+  - `importStorage(archive, { name?, force?, backend? })` accepts
+    `Blob | ArrayBuffer | Uint8Array`, validates and decodes the whole archive before
+    touching existing storage, stages the new generation in the target backend,
+    switches metadata only after the disk is complete, and cleans old artifacts
+    best-effort. Failed/corrupt/quota imports leave an existing storage intact and
+    remove staging leftovers. There is no snapshot helper for browser storages
+    (snapshots are RAM checkpoints of a live machine, not a backup format).
+  - `migrateStorage(name, { onProgress? })` returns
+    `{ name, from: "idb", to: "opfs", blocks, bytes, diskName, diskVersion, uid, gen }`.
+- Archives use the same `NOCKET-STORAGE-BACKUP 1` format as the Node CLI, so
+  storages move freely between browser IndexedDB, browser OPFS and Node sparse
+  images (covered by cross-runtime parity tests).
 - Alpine's root overlay lives under `/data/distros/alpine/` on the same storage
   disk, so files written in the guest and packages installed with `apk` (when a
   network backend is configured) persist across page reloads with the same
   storage name.
 - The kernel runs in a dedicated Web Worker by default (inline fallback when blob
   workers are blocked or unavailable; see `packages/web/README.md` for CSP and
-  COOP/COEP notes), and attaches the same IndexedDB disk from the worker. Storage
-  probing, Web Locks, metadata, list/remove/export/import and archive codecs stay on
-  the page thread, so all existing `.nocket` archives remain compatible with Node.
-  OPFS storage is not used yet; see
-  [`docs/research/2026-12-19-browser-worker-opfs.md`](../research/2026-12-19-browser-worker-opfs.md)
-  for the Phase C OPFS plan.
+  COOP/COEP notes), and attaches the IndexedDB or OPFS disk from the worker. Storage
+  probing, Web Locks, metadata, list/remove/export/import, archive codecs and the
+  OPFS page-thread codec/migration stay on the page thread. OPFS extent files use
+  the pinned engine's `KWOPFSH1` header format and are validated against
+  `dataDiskInfo`/kernel boots in Chrome, Firefox and WebKit.

@@ -10,9 +10,14 @@ import { MachineError } from "@nocket/core";
 import type { CreateKernelOptions, KernelHandle } from "unkernel";
 import { BootError } from "unkernel";
 import enginePackageJson from "unkernel/package.json" with { type: "json" };
-import { checkSupport, createKernel, isNetSpec } from "unkernel/web";
+import { checkSupport, createKernel, isNetSpec, opfsAvailable, opfsBlocker } from "unkernel/web";
 import packageJson from "../package.json" with { type: "json" };
-import { createWebStorage, type WebStorageController } from "./storage.ts";
+import {
+	createWebStorage,
+	type WebStorageBackend,
+	type WebStorageController,
+	type WebStorageMigrationProgress,
+} from "./storage.ts";
 import { probeBlobWorker, type WorkerProbeResult } from "./worker.ts";
 
 /** SHA-256 of the engine release's alpine.erofs (recorded as the distro stamp). */
@@ -29,6 +34,19 @@ export interface WebRuntimeOptions {
 	 * requires a worker; "inline" always runs on the page thread.
 	 */
 	transport?: WebTransport;
+	/**
+	 * Backend for new storages and imports: "idb" (default, works everywhere)
+	 * or "opfs" (needs a secure context, OPFS and the Web Worker transport).
+	 * Existing storages keep their recorded backend.
+	 */
+	storageBackend?: WebStorageBackend;
+	/**
+	 * When true, opening an existing IndexedDB storage migrates it to OPFS
+	 * once (requires the Web Worker transport and no custom network backend).
+	 */
+	migrateToOpfs?: boolean;
+	/** Progress events for boot-time IDB → OPFS migration. */
+	onStorageMigrationProgress?: (progress: WebStorageMigrationProgress) => void;
 }
 
 function engineLog(message: string): void {
@@ -93,6 +111,40 @@ function normalizeTransport(value: WebTransport | undefined): WebTransport {
 	return transport;
 }
 
+function normalizeWebOptions(options: WebRuntimeOptions): {
+	transport: WebTransport;
+	storageBackend: WebStorageBackend;
+	migrateToOpfs: boolean;
+	onStorageMigrationProgress?: (progress: WebStorageMigrationProgress) => void;
+} {
+	const transport = normalizeTransport(options.transport);
+	const storageBackend = options.storageBackend ?? "idb";
+	if (storageBackend !== "idb" && storageBackend !== "opfs") {
+		throw new MachineError("E_OPTION", 'storageBackend must be "idb" or "opfs"', {
+			hint: 'Use "idb" (default) or "opfs".',
+		});
+	}
+	if (options.migrateToOpfs !== undefined && typeof options.migrateToOpfs !== "boolean") {
+		throw new MachineError("E_OPTION", "migrateToOpfs must be a boolean", {
+			hint: "Pass true to migrate IndexedDB storages to OPFS on boot.",
+		});
+	}
+	if (
+		options.onStorageMigrationProgress !== undefined &&
+		typeof options.onStorageMigrationProgress !== "function"
+	) {
+		throw new MachineError("E_OPTION", "onStorageMigrationProgress must be a function");
+	}
+	return {
+		transport,
+		storageBackend,
+		migrateToOpfs: options.migrateToOpfs === true,
+		...(options.onStorageMigrationProgress !== undefined
+			? { onStorageMigrationProgress: options.onStorageMigrationProgress }
+			: {}),
+	};
+}
+
 function hasWorkerCompatibleNet(options: CreateKernelOptions): boolean {
 	return options.net === undefined || isNetSpec(options.net);
 }
@@ -126,13 +178,53 @@ export interface WebRuntime extends Runtime {
 }
 
 export function createWebRuntime(options: WebRuntimeOptions = {}): WebRuntime {
-	const transport = normalizeTransport(options.transport);
-	const webStorage = createWebStorage();
+	const { transport, storageBackend, migrateToOpfs, onStorageMigrationProgress } =
+		normalizeWebOptions(options);
 	let probePromise: Promise<WorkerProbeResult> | undefined;
 	const probeWorker = (): Promise<WorkerProbeResult> => {
 		probePromise ??= probeBlobWorker();
 		return probePromise;
 	};
+	const checkOpfsReady = async (): Promise<void> => {
+		if (transport === "inline") {
+			throw new MachineError("E_UNSUPPORTED", "OPFS storage requires the Web Worker transport", {
+				hint: 'Use createWebNocket({ transport: "worker", storageBackend: "opfs" }) or the default auto transport with blob workers allowed, or use storageBackend: "idb".',
+			});
+		}
+		const probe = await probeWorker();
+		if (!probe.ok) {
+			throw new MachineError(
+				"E_UNSUPPORTED",
+				`OPFS storage needs a blob Web Worker: ${probe.reason}`,
+				{
+					hint: 'Allow blob workers in your Content-Security-Policy (worker-src blob:), or use storageBackend: "idb" (the default).',
+				},
+			);
+		}
+		const blocker = opfsBlocker();
+		if (blocker !== null) {
+			throw new MachineError("E_UNSUPPORTED", `OPFS storage is not available: ${blocker}`, {
+				hint: 'Use a secure context in a browser with OPFS, or use storageBackend: "idb" (the default).',
+			});
+		}
+		if (!(await opfsAvailable())) {
+			throw new MachineError(
+				"E_UNSUPPORTED",
+				"OPFS storage is not available: the browser refused the origin private file system",
+				{
+					hint: 'Private windows may refuse OPFS; use storageBackend: "idb" (the default).',
+				},
+			);
+		}
+	};
+	const webStorage = createWebStorage({
+		backend: storageBackend,
+		migrateToOpfs,
+		...(onStorageMigrationProgress !== undefined
+			? { onMigrationProgress: onStorageMigrationProgress }
+			: {}),
+		checkOpfsReady,
+	});
 	return {
 		name: "web",
 		version: packageJson.version,
@@ -153,6 +245,31 @@ export function createWebRuntime(options: WebRuntimeOptions = {}): WebRuntime {
 				);
 			}
 			const pending = webStorage.pendingFor(kernelOptions.disks);
+			const needsOpfsWorker = (kernelOptions.disks ?? []).some(
+				(disk) =>
+					typeof disk === "object" &&
+					disk !== null &&
+					"kind" in disk &&
+					disk.kind === "data" &&
+					"backend" in disk &&
+					disk.backend === "opfs",
+			);
+			if (needsOpfsWorker && transport === "inline") {
+				await webStorage.discard(pending);
+				throw new MachineError("E_UNSUPPORTED", "OPFS storage requires the Web Worker transport", {
+					hint: 'Use createWebNocket({ transport: "worker", storageBackend: "opfs" }) or the default auto transport with blob workers allowed, or export the storage and import it with backend: "idb".',
+				});
+			}
+			if (needsOpfsWorker && !hasWorkerCompatibleNet(kernelOptions)) {
+				await webStorage.discard(pending);
+				throw new MachineError(
+					"E_UNSUPPORTED",
+					"OPFS storage cannot run with a custom network backend or policy",
+					{
+						hint: 'Custom network backends/policies run on the inline transport. Boot without a custom net/policy (browser net "auto" is off), or export/import the storage with backend: "idb".',
+					},
+				);
+			}
 			let useWorker = false;
 			if (transport !== "inline") {
 				if (!hasWorkerCompatibleNet(kernelOptions)) {
@@ -174,6 +291,15 @@ export function createWebRuntime(options: WebRuntimeOptions = {}): WebRuntime {
 					} else if (transport === "worker") {
 						await webStorage.discard(pending);
 						throw workerUnsupportedError(probe.reason);
+					} else if (needsOpfsWorker) {
+						await webStorage.discard(pending);
+						throw new MachineError(
+							"E_UNSUPPORTED",
+							`OPFS storage needs a blob Web Worker: ${probe.reason}`,
+							{
+								hint: 'Allow blob workers in your Content-Security-Policy (worker-src blob:), or use storageBackend: "idb" (the default).',
+							},
+						);
 					} else {
 						engineLog(`blob workers unavailable (${probe.reason}); using the inline transport`);
 					}
@@ -233,7 +359,7 @@ export function createWebRuntime(options: WebRuntimeOptions = {}): WebRuntime {
 							"E_STORAGE",
 							`cannot open storage "${storageName}" in this browser${detail.length > 0 ? `: ${detail}` : ""}`,
 							{
-								hint: "The browser could not attach the storage's IndexedDB disk (private mode, storage quota, or incompatible saved data). Free storage, clear site data, or use another storage name.",
+								hint: "The browser could not attach the storage's data disk (IndexedDB or OPFS; private mode, storage quota, or incompatible saved data). Free storage, clear site data, or use another storage name.",
 							},
 						);
 					}

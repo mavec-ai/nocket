@@ -19,6 +19,7 @@ export type {
 	RuntimeEndpointTarget,
 	RuntimeStorage,
 	RuntimeStorageLease,
+	RuntimeStorageOpenContext,
 	StorageCreate,
 	StorageMetadata,
 } from "./runtime.ts";

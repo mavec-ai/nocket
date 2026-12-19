@@ -1,7 +1,8 @@
 /**
  * Browser storage archive codec: the same `NOCKET-STORAGE-BACKUP 1` container
  * as the Node codec, built with Web Crypto and CompressionStream so archives
- * move between `@nocket/web` (IndexedDB) and `@nocket/node` (sparse images).
+ * move between `@nocket/web` (IndexedDB or OPFS disks) and `@nocket/node`
+ * (sparse images).
  */
 import type { OfficialTemplateName, StorageArchiveHeader, TemplateBase } from "@nocket/core";
 import {

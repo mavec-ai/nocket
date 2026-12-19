@@ -4,13 +4,13 @@
 // Usage: node test/browser.test.mjs (NOCKET_BROWSER=all for every engine)
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { createServer } from "node:http";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, extname, join, normalize, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import webPackage from "../package.json" with { type: "json" };
 import { launchBrowser, resolveBrowserTargets } from "./browser-launch.mjs";
+import { createDistServer } from "./test-server.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = join(here, "..", "dist");
@@ -85,121 +85,7 @@ assert.equal(
 	"dist/alpine.erofs must match the repository distro image",
 );
 
-// ---------------------------------------------------------------------------
-// Static server for dist/ with Range support + a blank fixture page
-// ---------------------------------------------------------------------------
-const MIME = {
-	".mjs": "text/javascript; charset=utf-8",
-	".js": "text/javascript; charset=utf-8",
-	".wasm": "application/wasm",
-	".html": "text/html; charset=utf-8",
-	".erofs": "application/octet-stream",
-};
-const FIXTURE_HTML =
-	'<!doctype html><html><head><meta charset="utf-8"><title>nocket test</title></head><body></body></html>';
-const FIXTURE_PAGES = new Map([
-	[
-		"/csp-none.html",
-		{
-			"content-security-policy":
-				"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'none'; connect-src 'self'",
-		},
-	],
-	[
-		"/csp-blob.html",
-		{
-			"content-security-policy":
-				"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src blob:; connect-src 'self'",
-		},
-	],
-	[
-		"/coi.html",
-		{
-			"cross-origin-opener-policy": "same-origin",
-			"cross-origin-embedder-policy": "require-corp",
-		},
-	],
-]);
-const server = createServer((request, response) => {
-	const url = new URL(request.url ?? "/", "http://localhost");
-	if (url.pathname === "/" || FIXTURE_PAGES.has(url.pathname)) {
-		response.writeHead(200, {
-			"content-type": MIME[".html"],
-			...(FIXTURE_PAGES.get(url.pathname) ?? {}),
-		});
-		response.end(FIXTURE_HTML);
-		return;
-	}
-	if (url.pathname === "/favicon.ico") {
-		response.writeHead(204);
-		response.end();
-		return;
-	}
-	const relative = normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, "");
-	const file = join(dist, relative);
-	if (!file.startsWith(dist + sep) || !existsSync(file) || !statSync(file).isFile()) {
-		response.writeHead(404, { "content-type": "text/plain" });
-		response.end("not found");
-		return;
-	}
-	const size = statSync(file).size;
-	const common = {
-		"content-type": MIME[extname(file)] ?? "application/octet-stream",
-		"cache-control": "no-store",
-		"accept-ranges": "bytes",
-		etag: `"${size}-${statSync(file).mtimeMs}"`,
-		"last-modified": statSync(file).mtime.toUTCString(),
-		"access-control-allow-origin": "*",
-		"access-control-expose-headers":
-			"Content-Range, Accept-Ranges, Content-Length, ETag, Last-Modified",
-	};
-	const range = request.headers.range;
-	if (range !== undefined) {
-		const match = /^bytes=(\d*)-(\d*)$/.exec(range);
-		if (match === null || (match[1] === "" && match[2] === "")) {
-			response.writeHead(416, { ...common, "content-range": `bytes */${size}` });
-			response.end();
-			return;
-		}
-		let start;
-		let end;
-		if (match[1] === "") {
-			const suffix = Number(match[2]);
-			start = Math.max(0, size - suffix);
-			end = size - 1;
-		} else {
-			start = Number(match[1]);
-			end = match[2] === "" ? size - 1 : Math.min(Number(match[2]), size - 1);
-		}
-		if (
-			!Number.isSafeInteger(start) ||
-			!Number.isSafeInteger(end) ||
-			start > end ||
-			start >= size
-		) {
-			response.writeHead(416, { ...common, "content-range": `bytes */${size}` });
-			response.end();
-			return;
-		}
-		response.writeHead(206, {
-			...common,
-			"content-range": `bytes ${start}-${end}/${size}`,
-			"content-length": end - start + 1,
-		});
-		if (request.method === "HEAD") {
-			response.end();
-			return;
-		}
-		createReadStream(file, { start, end }).pipe(response);
-		return;
-	}
-	response.writeHead(200, { ...common, "content-length": size });
-	if (request.method === "HEAD") {
-		response.end();
-		return;
-	}
-	createReadStream(file).pipe(response);
-});
+const server = createDistServer({ dist });
 
 async function runSuite(browser, target) {
 	const context = await browser.newContext();
@@ -411,7 +297,7 @@ async function runSuite(browser, target) {
 		);
 		out.customNetLeftovers = {
 			meta: localStorage.getItem("nocket:storage:net-worker-fail"),
-			db: (await databases()).includes("kwdisk:nocket.net-worker-fail-v1"),
+			db: (await databases()).some((name) => name.startsWith("kwdisk:nocket.net-worker-fail-v1")),
 		};
 		return out;
 	});
@@ -634,7 +520,7 @@ async function runSuite(browser, target) {
 		// by the failed-boot cleanup test below.
 		const originalPut = IDBObjectStore.prototype.put;
 		IDBObjectStore.prototype.put = function (...args) {
-			if (this.transaction?.db?.name === "kwdisk:nocket.fallback-v1") {
+			if (this.transaction?.db?.name?.startsWith("kwdisk:nocket.fallback-v1")) {
 				throw new DOMException("simulated quota failure", "QuotaExceededError");
 			}
 			return originalPut.apply(this, args);
@@ -644,7 +530,7 @@ async function runSuite(browser, target) {
 			const afterFailure = await databases();
 			out.fallbackLeftovers = {
 				meta: localStorage.getItem("nocket:storage:fallback"),
-				db: afterFailure.includes("kwdisk:nocket.fallback-v1"),
+				db: afterFailure.some((name) => name.startsWith("kwdisk:nocket.fallback-v1")),
 			};
 		} finally {
 			IDBObjectStore.prototype.put = originalPut;
@@ -718,11 +604,16 @@ async function runSuite(browser, target) {
 	assert.equal(storage.sameTabLock.code, "E_STORAGE");
 	assert.match(storage.sameTabLock.message, /in use by another tab or machine/);
 	const storedMetadata = JSON.parse(storage.metaWhileRunning ?? "null");
-	assert.equal(storedMetadata.version, 1);
+	assert.equal(storedMetadata.version, 2);
 	assert.equal(storedMetadata.name, "web-store");
 	assert.equal(storedMetadata.base, "base");
 	assert.equal(storedMetadata.template, "@nocket/base");
-	assert.ok(storage.databasesWhileRunning.includes("kwdisk:nocket.web-store-v1"));
+	assert.equal(storedMetadata.backend, "idb");
+	assert.equal(storedMetadata.diskName, "nocket.web-store");
+	assert.match(storedMetadata.diskVersion, /^v1@[0-9a-f]{16}$/);
+	assert.ok(
+		storage.databasesWhileRunning.includes(`kwdisk:nocket.web-store-${storedMetadata.diskVersion}`),
+	);
 	assert.equal(storage.mismatch.machine, true);
 	assert.equal(storage.mismatch.code, "E_STORAGE");
 	assert.match(storage.mismatch.message, /belongs to @nocket\/base, not custom/);
@@ -809,6 +700,7 @@ async function runSuite(browser, target) {
 		await vm.stop();
 
 		out.readyEntry = (await listStorages()).find((entry) => entry.name === "mgmt-store");
+		out.mgmtMeta = JSON.parse(localStorage.getItem("nocket:storage:mgmt-store") ?? "null");
 		const blob = await exportStorage("mgmt-store");
 		out.blob = {
 			isBlob: blob instanceof Blob,
@@ -826,7 +718,9 @@ async function runSuite(browser, target) {
 		out.removed = await removeStorage("mgmt-store");
 		out.afterRemoveListed = (await listStorages()).some((entry) => entry.name === "mgmt-store");
 		out.afterRemoveMeta = localStorage.getItem("nocket:storage:mgmt-store");
-		out.afterRemoveDb = (await databases()).includes("kwdisk:nocket.mgmt-store-v1");
+		out.afterRemoveDb = (await databases()).some((name) =>
+			name.startsWith("kwdisk:nocket.mgmt-store-v1"),
+		);
 		out.removeAgain = await errorOf(removeStorage("mgmt-store"));
 
 		out.imported = await importStorage(blob, { name: "mgmt-restored" });
@@ -919,6 +813,7 @@ async function runSuite(browser, target) {
 	});
 	assert.equal(management.initialEntries.webStore.template, "@nocket/base");
 	assert.equal(management.initialEntries.webStore.base, "base");
+	assert.equal(management.initialEntries.webStore.backend, "idb");
 	assert.match(management.initialEntries.orphan.detail, /no metadata/);
 	assert.equal(management.inUseEntry.status, "in-use");
 	assert.match(management.inUseEntry.detail, /in use by another tab or machine/);
@@ -944,7 +839,10 @@ async function runSuite(browser, target) {
 	assert.match(management.header.disk.sha256, /^[a-f0-9]{64}$/);
 	assert.deepEqual(management.removed, {
 		name: "mgmt-store",
-		removed: ["kwdisk:nocket.mgmt-store-v1", "nocket:storage:mgmt-store"],
+		removed: [
+			`kwdisk:nocket.mgmt-store-${management.mgmtMeta.diskVersion}`,
+			"nocket:storage:mgmt-store",
+		],
 	});
 	assert.equal(management.afterRemoveListed, false);
 	assert.equal(management.afterRemoveMeta, null);
@@ -952,6 +850,7 @@ async function runSuite(browser, target) {
 	assert.equal(management.removeAgain.code, "E_STORAGE");
 	assert.match(management.removeAgain.message, /does not exist/);
 	assert.equal(management.imported.name, "mgmt-restored");
+	assert.equal(management.imported.backend, "idb");
 	assert.equal(management.imported.base, "base");
 	assert.equal(management.imported.template, "@nocket/base");
 	assert.equal(management.imported.replaced, false);
@@ -960,7 +859,9 @@ async function runSuite(browser, target) {
 	assert.equal(management.imported.diskSize, 4 * 1024 * 1024 * 1024);
 	assert.equal(management.imported.blocks, management.header.disk.blocks);
 	assert.ok(management.imported.bodyBytes > 0);
-	assert.equal(management.restoredMeta.version, 1);
+	assert.equal(management.restoredMeta.version, 2);
+	assert.equal(management.restoredMeta.backend, "idb");
+	assert.match(management.restoredMeta.diskVersion, /^v1@[0-9a-f]{16}$/);
 	assert.equal(management.restoredMeta.name, "mgmt-restored");
 	assert.equal(management.restoredMeta.template, "@nocket/base");
 	assert.equal(management.restoredMeta.createdAt, management.header.createdAt);
@@ -1133,7 +1034,7 @@ async function runSuite(browser, target) {
 				: [];
 		const leftovers = {
 			meta: localStorage.getItem("nocket:storage:failed-store"),
-			db: dbs.includes("kwdisk:nocket.failed-store-v1"),
+			db: dbs.some((name) => name.startsWith("kwdisk:nocket.failed-store-v1")),
 		};
 		// A failed first boot leaves no metadata or IndexedDB database behind.
 		const base = await Machine.boot({ storage: { name: "failed-store" } });
@@ -1227,7 +1128,7 @@ async function runSuite(browser, target) {
 		);
 		out.workerLeftovers = {
 			meta: localStorage.getItem("nocket:storage:csp-worker-fail"),
-			db: (await databases()).includes("kwdisk:nocket.csp-worker-fail-v1"),
+			db: (await databases()).some((name) => name.startsWith("kwdisk:nocket.csp-worker-fail-v1")),
 		};
 
 		const inline = await createWebNocket({ transport: "inline" }).Machine.boot();

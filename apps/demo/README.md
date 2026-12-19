@@ -1,7 +1,9 @@
 # Nocket browser demo (`@nocket/demo`)
 
-**Live deployment:** <https://nocket-ten.vercel.app/> (Vercel project `nocket`,
-static output `apps/demo/dist`, Range and wasm/JS MIME checks verified).
+**Live deployment:** <https://mavec-ai.github.io/nocket/> (GitHub Pages from
+`.github/workflows/pages.yml`, static output `apps/demo/dist`, Range and wasm/JS
+MIME checks verified). The Vercel configuration remains available as an
+alternative static host.
 
 A static site that boots `@nocket/alpine` in the browser from the same-origin
 `@nocket/web` bundle in a Web Worker, keeps a note in IndexedDB storage
@@ -54,7 +56,18 @@ per-engine migration path (Chrome/Firefox migrate and persist a new note from
 OPFS across reload; WebKit ephemeral rejects OPFS import/migration with
 `E_UNSUPPORTED` while keeping the IndexedDB note readable).
 
-## Deploying to Vercel
+## Deploying
+
+### GitHub Pages (default)
+
+`.github/workflows/pages.yml` builds `apps/demo/dist` and deploys it to GitHub
+Pages on every push to `main` and on manual `workflow_dispatch`. Repository
+Pages must use GitHub Actions as its source (already configured for
+`mavec-ai/nocket`); the site is served from
+<https://mavec-ai.github.io/nocket/> with relative asset URLs, so the bundle's
+`unkernel.wasm`/`alpine.erofs` requests stay under that base path.
+
+### Vercel (alternative)
 
 The repository root has `vercel.json`:
 
@@ -71,11 +84,7 @@ logged-in CLI without linking the directory:
 vercel deploy --prod --yes --project nocket --create-if-missing
 ```
 
-To deploy automatically on every push, connect the GitHub repository in the
-Vercel project settings (or `vercel git connect`) once the Vercel GitHub App has
-access to `mavec-ai/nocket`.
-
-After deploying, verify the two hosting requirements on the live URL:
+After deploying (either host), verify the two hosting requirements on the live URL:
 
 ```sh
 # 1. Alpine reads the image with byte ranges: expect HTTP 206 + Content-Range.

@@ -142,9 +142,9 @@ unavailable. Use `createWebNocket({ transport: "worker" | "inline" })` to pick o
 explicitly; with a Content-Security-Policy allow `worker-src blob:` (details in
 [`packages/web/README.md`](packages/web/README.md#worker-transport-csp-and-multi-cpu)).
 
-Try the persistent Alpine demo live at <https://nocket-ten.vercel.app/>, or run
-it locally. The demo shows the actual worker transport and storage backend and
-includes a panel to list storages, export/import `.nocket` archives, remove
+Try the persistent Alpine demo live at <https://mavec-ai.github.io/nocket/>, or
+run it locally. The demo shows the actual worker transport and storage backend
+and includes a panel to list storages, export/import `.nocket` archives, remove
 storages, and migrate `demo` from IndexedDB to OPFS with progress:
 
 ```sh
@@ -152,10 +152,12 @@ bun run build:demo   # builds @nocket/web and the static site in apps/demo/dist
 bun run demo         # serves it at http://127.0.0.1:4173/ with HTTP Range support
 ```
 
-The repository root's `vercel.json` builds and serves `apps/demo/dist` when the
-repository is imported into Vercel (framework preset "Other", Root Directory at
-the repository root). See [apps/demo/README.md](apps/demo/README.md) for local
-development and the Range/MIME checks to run on a live deployment.
+The `Demo Pages` workflow (`.github/workflows/pages.yml`) builds `apps/demo/dist`
+and deploys it to GitHub Pages on every push to `main` (or manually via
+`workflow_dispatch`). The repository root's `vercel.json` remains an alternative
+static Vercel config (framework preset "Other", Root Directory at the repository
+root). See [apps/demo/README.md](apps/demo/README.md) for local development and
+the Range/MIME checks to run on a live deployment.
 
 ## API
 

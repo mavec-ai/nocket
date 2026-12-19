@@ -6,7 +6,7 @@
 		<meta name="color-scheme" content="dark" />
 		<meta
 			name="description"
-			content="Boot @nocket/alpine in the browser and keep files in IndexedDB across reloads."
+			content="Boot @nocket/alpine in the browser, keep files in worker-hosted storage (IndexedDB or OPFS), and manage .nocket backups."
 		/>
 		<title>Nocket — Linux in a tab, with a memory</title>
 		<link rel="icon" href="./favicon.svg" type="image/svg+xml" />
@@ -19,8 +19,9 @@
 					<p class="eyebrow">@nocket/web <span aria-hidden="true">/</span> browser demo</p>
 					<h1>Linux in a tab,<br /><em>with a memory.</em></h1>
 					<p class="intro">
-						Boots <code>@nocket/alpine</code> from this origin and keeps its files in IndexedDB.
-						Write a note, reload the page, and it is still there.
+						Boots <code>@nocket/alpine</code> from this origin in a Web Worker and keeps its
+						files in IndexedDB—or opt in to OPFS. Write a note, reload the page, and it is
+						still there.
 					</p>
 				</div>
 				<div class="status-card" id="status-card" data-state="booting">
@@ -50,6 +51,7 @@
 						<div><dt>nocket</dt><dd id="fact-version">—</dd></div>
 						<div><dt>engine</dt><dd id="fact-engine">—</dd></div>
 						<div><dt>template</dt><dd id="fact-template">—</dd></div>
+						<div><dt>transport</dt><dd id="fact-transport">—</dd></div>
 						<div><dt>storage</dt><dd id="fact-storage">demo · IndexedDB</dd></div>
 						<div><dt>memory</dt><dd id="fact-memory">—</dd></div>
 						<div><dt>state</dt><dd id="fact-state">booting</dd></div>
@@ -73,7 +75,7 @@
 					</div>
 					<p class="copy">
 						Stored on disk inside the named <code>demo</code> storage. Saving runs
-						<code>sync</code>, so the file reaches IndexedDB before the next reload.
+						<code>sync</code>, so the file reaches browser storage before the next reload.
 					</p>
 					<form id="note-form" class="note-form">
 						<label class="sr-only" for="note-input">Note text</label>
@@ -100,6 +102,67 @@
 					</p>
 				</article>
 
+				<article class="panel storage-panel" id="storage-panel">
+					<div class="panel-head">
+						<h2>Storage &amp; backups</h2>
+						<span class="tag quiet" id="opfs-support">checking OPFS…</span>
+					</div>
+					<p class="copy">
+						Named storages keep their own template, backend and lock. Export a portable
+						<code>.nocket</code> archive (also readable by the Node CLI), import one under a
+						new name, or migrate <code>demo</code> one way from IndexedDB to OPFS with
+						progress. Stop the machine before migrating, exporting or removing its storage.
+					</p>
+					<ul class="storage-list" id="storage-list" aria-live="polite"></ul>
+					<form class="import-form" id="import-form">
+						<div class="import-grid">
+							<label class="field">
+								<span>Archive file</span>
+								<input
+									type="file"
+									id="import-file"
+									name="archive"
+									accept=".nocket,application/octet-stream"
+									required
+								/>
+							</label>
+							<label class="field">
+								<span>Import as <em>(optional)</em></span>
+								<input
+									type="text"
+									id="import-name"
+									name="name"
+									maxlength="64"
+									placeholder="archive name"
+									autocomplete="off"
+									spellcheck="false"
+								/>
+							</label>
+							<label class="field">
+								<span>Backend</span>
+								<select id="import-backend" name="backend">
+									<option value="idb">IndexedDB (default)</option>
+									<option value="opfs">OPFS (worker)</option>
+								</select>
+							</label>
+							<label class="check">
+								<input type="checkbox" id="import-force" name="force" />
+								<span>Replace existing storage</span>
+							</label>
+							<button type="submit" class="button" id="import-button">Import archive</button>
+						</div>
+					</form>
+					<p
+						class="storage-status"
+						id="storage-status"
+						data-tone="neutral"
+						role="status"
+						aria-live="polite"
+					>
+						Storage list loads with the machine.
+					</p>
+				</article>
+
 				<article class="panel log-panel">
 					<div class="panel-head">
 						<h2>Session log</h2>
@@ -118,9 +181,10 @@
 
 			<footer class="foot">
 				<p>
-					Storage lives on this origin as <code>kwdisk:nocket.demo-v1</code> and its Web Lock is
-					released automatically when this tab closes. There is no network device by default, so
-					<code>apk add</code> would need a NetBackend.
+					Storages live on this origin in IndexedDB by default, or in OPFS when you opt in
+					(<code>createWebNocket({ storageBackend: "opfs" })</code>). Their Web Locks are
+					released automatically when the tab closes. There is no network device by default,
+					so <code>apk add</code> would need a NetBackend.
 				</p>
 				<p class="foot-links">
 					<a href="https://github.com/mavec-ai/nocket" rel="noreferrer"

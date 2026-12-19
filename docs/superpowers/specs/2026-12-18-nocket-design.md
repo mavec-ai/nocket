@@ -569,8 +569,13 @@ round-trips and a responsiveness comparison in Chrome/Firefox/WebKit.
 
 `apps/demo` is a private static app (plain ESM, no framework or bundler) built by
 copying the demo sources plus `packages/web/dist` into `apps/demo/dist/nocket/`; it
-boots `@nocket/alpine` with `storage: "demo"`, saves and syncs a note, reloads,
-resumes without a template, and shows the typed `E_STORAGE`/`E_TEMPLATE` states.
+boots `@nocket/alpine` with `storage: "demo"` in a Web Worker, shows the transport
+and actual storage backend, saves and syncs a note, reloads, resumes without a
+template, and shows the typed `E_STORAGE`/`E_TEMPLATE` states. Its storage panel
+lists named storages, exports/imports `.nocket` archives (IndexedDB or OPFS target),
+removes storages after confirmation, and migrates `demo` one way to OPFS with
+progress; private-like contexts such as ephemeral WebKit degrade to the typed
+`E_UNSUPPORTED` hint while keeping IndexedDB intact.
 The root `vercel.json` builds it with `bun run build:demo` and serves
 `apps/demo/dist`. Because it imports the built `dist/index.mjs` directly, it also
 dogfoods the raw browser bundle (relative assets, MIME types and Range requests).

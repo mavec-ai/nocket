@@ -103,8 +103,43 @@ async function waitForReady(page) {
 	);
 }
 
+async function waitForStorageStatus(page, pattern, tone, timeout = 120_000) {
+	await page.waitForFunction(
+		({ source, flags, tone }) => {
+			const element = document.querySelector("#storage-status");
+			if (element === null) {
+				return false;
+			}
+			if (tone !== undefined && element.dataset.tone !== tone) {
+				return false;
+			}
+			return new RegExp(source, flags).test(element.textContent ?? "");
+		},
+		{ source: pattern.source, flags: pattern.flags, tone },
+		{ timeout },
+	);
+}
+
+async function removeStorageViaUi(page, name) {
+	let message = "";
+	page.once("dialog", (dialog) => {
+		message = dialog.message();
+		void dialog.accept();
+	});
+	await page.click(
+		`#storage-list button[data-storage-action="remove"][data-storage-name="${name}"]`,
+	);
+	await waitForStorageStatus(page, new RegExp(`Removed storage "${name}"`), "ok");
+	assert.match(message, new RegExp(`Remove storage "${name}"`));
+	await page.waitForFunction(
+		(wanted) =>
+			document.querySelector(`#storage-list .storage-item[data-storage="${wanted}"]`) === null,
+		name,
+	);
+}
+
 async function runDemoSuite(browser, target) {
-	const context = await browser.newContext();
+	const context = await browser.newContext({ acceptDownloads: true });
 	const errors = [];
 	try {
 		const page = await context.newPage();
@@ -121,6 +156,27 @@ async function runDemoSuite(browser, target) {
 			webPackage.dependencies.unkernel,
 		);
 		assert.equal(await page.locator("#fact-storage").textContent(), "demo · IndexedDB");
+		assert.equal(await page.locator("#fact-transport").textContent(), "messages");
+		assert.equal(await page.locator("#storage-panel").isVisible(), true);
+		if (target === "webkit") {
+			assert.match(await page.locator("#opfs-support").textContent(), /OPFS unavailable/);
+		} else {
+			assert.match(await page.locator("#opfs-support").textContent(), /OPFS available/);
+		}
+		const initialStorageText = await page.locator("#storage-list").textContent();
+		assert.match(initialStorageText, /demo/);
+		assert.match(initialStorageText, /IndexedDB/i);
+		assert.match(initialStorageText, /in use/i);
+		assert.equal(
+			await page
+				.locator('#storage-list .storage-item[data-storage="demo"]')
+				.getAttribute("data-status"),
+			"in-use",
+		);
+		assert.equal(
+			await page.locator("#storage-status").textContent(),
+			"Loaded 1 named storage on this origin.",
+		);
 		assert.equal(await page.locator("#fact-memory").textContent(), "512 MiB");
 		assert.equal(await page.locator("#fact-state").textContent(), "running");
 		assert.equal(await page.locator("#error-panel").isHidden(), true);
@@ -137,6 +193,20 @@ async function runDemoSuite(browser, target) {
 		assert.ok(
 			requests.some((entry) => entry.path === "/nocket/unkernel.wasm" && entry.status === 200),
 			"engine wasm must be served",
+		);
+
+		// Storage actions fail cleanly while the running machine holds the Web Lock.
+		await page.click(
+			'#storage-list button[data-storage-action="export"][data-storage-name="demo"]',
+		);
+		await waitForStorageStatus(
+			page,
+			/Export failed: E_STORAGE: storage "demo" is in use by another tab or machine/,
+			"error",
+		);
+		assert.match(
+			await page.locator("#storage-status").textContent(),
+			/Wait for the other nocket machine to stop/,
 		);
 
 		const stored = await page.evaluate(async () => ({
@@ -257,6 +327,12 @@ async function runDemoSuite(browser, target) {
 		assert.equal(await page.locator("#boot-button").isEnabled(), true);
 		assert.equal(await page.locator("#stop-button").isDisabled(), true);
 		assert.match(await page.locator("#log").textContent(), /Web Lock were released/);
+		assert.equal(
+			await page
+				.locator('#storage-list .storage-item[data-storage="demo"]')
+				.getAttribute("data-status"),
+			"ready",
+		);
 
 		await page.click("#boot-button");
 		await waitForReady(page);
@@ -301,6 +377,217 @@ async function runDemoSuite(browser, target) {
 		assert.match(await page2.locator("#note-status").textContent(), /Loaded the note saved/);
 		await page2.click("#stop-button");
 		await waitForState(page2, "stopped");
+		await page2.close();
+
+		// Storage management UI: export, import, conflicts, OPFS errors and removal.
+		await page.waitForFunction(
+			() =>
+				document.querySelector('#storage-list .storage-item[data-storage="demo"]')?.dataset
+					.status === "ready",
+		);
+		const downloadPromise = page.waitForEvent("download", { timeout: 60_000 });
+		await page.click(
+			'#storage-list button[data-storage-action="export"][data-storage-name="demo"]',
+		);
+		const download = await downloadPromise;
+		assert.equal(download.suggestedFilename(), "demo.nocket");
+		const downloadPath = await download.path();
+		assert.ok(downloadPath, "export must produce a download file");
+		const archiveBytes = readFileSync(downloadPath);
+		const archivePrefix = archiveBytes.subarray(0, 4096).toString("utf8");
+		assert.ok(archivePrefix.startsWith("NOCKET-STORAGE-BACKUP 1\n"));
+		const firstNewline = archivePrefix.indexOf("\n");
+		const headerEnd = archivePrefix.indexOf("\n", firstNewline + 1);
+		const archiveHeader = JSON.parse(archivePrefix.slice(firstNewline + 1, headerEnd));
+		assert.equal(archiveHeader.format, "nocket-storage");
+		assert.equal(archiveHeader.version, 1);
+		assert.equal(archiveHeader.name, "demo");
+		assert.equal(archiveHeader.base, "alpine");
+		assert.equal(archiveHeader.template, "@nocket/alpine");
+		assert.equal(archiveHeader.disk.format, "kwsparse+gzip");
+		assert.equal(archiveHeader.disk.blockSize, 4096);
+		assert.ok(archiveHeader.disk.blocks > 0);
+		assert.match(archiveHeader.disk.sha256, /^[a-f0-9]{64}$/);
+		await waitForStorageStatus(page, /Exported "demo" as demo\.nocket/, "ok");
+		assert.match(
+			await page.locator("#log").textContent(),
+			/Exported storage "demo" as demo\.nocket/,
+		);
+
+		await page.setInputFiles("#import-file", {
+			name: "demo.nocket",
+			mimeType: "application/octet-stream",
+			buffer: archiveBytes,
+		});
+		await page.fill("#import-name", "copy");
+		await page.selectOption("#import-backend", "idb");
+		await page.click("#import-button");
+		await waitForStorageStatus(page, /Imported "copy" into IndexedDB/, "ok");
+		const copyItem = page.locator('#storage-list .storage-item[data-storage="copy"]');
+		assert.equal(await copyItem.count(), 1);
+		assert.equal(await copyItem.getAttribute("data-status"), "ready");
+		assert.match(await copyItem.textContent(), /@nocket\/alpine/);
+		assert.match(await copyItem.textContent(), /IndexedDB/);
+		assert.equal(await page.inputValue("#import-name"), "");
+		assert.equal(await page.inputValue("#import-backend"), "idb");
+		assert.equal(await page.inputValue("#import-file"), "");
+
+		await page.setInputFiles("#import-file", {
+			name: "demo.nocket",
+			mimeType: "application/octet-stream",
+			buffer: archiveBytes,
+		});
+		await page.fill("#import-name", "copy");
+		await page.click("#import-button");
+		await waitForStorageStatus(
+			page,
+			/Import failed: E_STORAGE: storage "copy" already exists/,
+			"error",
+		);
+		assert.match(await page.locator("#storage-status").textContent(), /force/);
+		assert.equal(await page.inputValue("#import-name"), "copy");
+
+		await page.fill("#import-name", "copy-opfs");
+		await page.selectOption("#import-backend", "opfs");
+		await page.click("#import-button");
+		if (target === "webkit") {
+			await waitForStorageStatus(page, /Import failed: E_UNSUPPORTED/, "error");
+			const importError = await page.locator("#storage-status").textContent();
+			assert.match(importError, /OPFS/);
+			assert.match(importError, /storageBackend/);
+			assert.equal(
+				await page.locator('#storage-list .storage-item[data-storage="copy-opfs"]').count(),
+				0,
+			);
+			assert.equal(await page.inputValue("#import-name"), "copy-opfs");
+		} else {
+			await waitForStorageStatus(page, /Imported "copy-opfs" into OPFS/, "ok");
+			const opfsCopyItem = page.locator('#storage-list .storage-item[data-storage="copy-opfs"]');
+			assert.equal(await opfsCopyItem.count(), 1);
+			assert.equal(await opfsCopyItem.getAttribute("data-status"), "ready");
+			assert.match(await opfsCopyItem.textContent(), /OPFS/);
+			assert.equal(await page.inputValue("#import-name"), "");
+			assert.equal(await page.inputValue("#import-backend"), "idb");
+		}
+
+		if (target !== "webkit") {
+			await removeStorageViaUi(page, "copy-opfs");
+		}
+		await removeStorageViaUi(page, "copy");
+		assert.equal(await page.locator("#storage-list .storage-item").count(), 1);
+		assert.match(await page.locator("#log").textContent(), /Removed storage "copy"/);
+
+		await page.waitForFunction(
+			() =>
+				document.querySelector('#storage-list .storage-item[data-storage="demo"]')?.dataset
+					.status === "ready",
+		);
+		await page.click(
+			'#storage-list button[data-storage-action="migrate"][data-storage-name="demo"]',
+		);
+		if (target === "webkit") {
+			await waitForStorageStatus(page, /Migration failed: E_UNSUPPORTED/, "error");
+			const migrationError = await page.locator("#storage-status").textContent();
+			assert.match(migrationError, /OPFS/);
+			assert.match(migrationError, /storageBackend/);
+			assert.match(
+				await page.locator("#log").textContent(),
+				/Migrating storage "demo" from IndexedDB to OPFS/,
+			);
+			const demoItem = page.locator('#storage-list .storage-item[data-storage="demo"]');
+			assert.equal(await demoItem.getAttribute("data-status"), "ready");
+			assert.match(await demoItem.textContent(), /IndexedDB/);
+			assert.equal(
+				await page
+					.locator('#storage-list button[data-storage-action="migrate"][data-storage-name="demo"]')
+					.count(),
+				1,
+			);
+			assert.equal(await page.locator("#fact-storage").textContent(), "demo · IndexedDB");
+			const meta = await page.evaluate(() =>
+				JSON.parse(localStorage.getItem("nocket:storage:demo") ?? "null"),
+			);
+			assert.equal(meta.backend, "idb");
+			assert.equal(meta.diskVersion, stored.meta.diskVersion);
+
+			await page.click("#boot-button");
+			await waitForReady(page);
+			assert.equal(await page.locator("#fact-storage").textContent(), "demo · IndexedDB");
+			assert.equal(await page.inputValue("#note-input"), note);
+			await page.click("#stop-button");
+			await waitForState(page, "stopped");
+		} else {
+			await waitForStorageStatus(page, /Migrated "demo" to OPFS/, "ok");
+			assert.match(
+				await page.locator("#storage-status").textContent(),
+				/Disk identity and snapshot restore data were preserved/,
+			);
+			assert.match(await page.locator("#log").textContent(), /Migrated storage "demo" to OPFS:/);
+			const demoItem = page.locator('#storage-list .storage-item[data-storage="demo"]');
+			assert.equal(await demoItem.getAttribute("data-status"), "ready");
+			assert.match(await demoItem.textContent(), /OPFS/);
+			assert.match(await demoItem.textContent(), /@nocket\/alpine/);
+			assert.equal(
+				await page
+					.locator('#storage-list button[data-storage-action="migrate"][data-storage-name="demo"]')
+					.count(),
+				0,
+			);
+			assert.equal(await page.locator("#fact-storage").textContent(), "demo · OPFS");
+			const meta = await page.evaluate(() =>
+				JSON.parse(localStorage.getItem("nocket:storage:demo") ?? "null"),
+			);
+			assert.equal(meta.backend, "opfs");
+			assert.equal(meta.diskVersion, stored.meta.diskVersion);
+
+			await page.click("#boot-button");
+			await waitForReady(page);
+			assert.equal(await page.locator("#fact-storage").textContent(), "demo · OPFS");
+			assert.equal(await page.inputValue("#note-input"), note);
+			assert.equal(
+				await page
+					.locator('#storage-list .storage-item[data-storage="demo"]')
+					.getAttribute("data-status"),
+				"in-use",
+			);
+
+			const opfsNote = `${target} note written after OPFS migration`;
+			await page.fill("#note-input", opfsNote);
+			await page.click("#save-button");
+			await page.waitForFunction(
+				() =>
+					document.querySelector("#note-status")?.dataset.tone === "ok" &&
+					(document.querySelector("#note-status")?.textContent ?? "").includes("Saved and synced"),
+				undefined,
+				{ timeout: 60_000 },
+			);
+			await page.reload({ waitUntil: "load" });
+			await page.waitForFunction(
+				(expected) => {
+					const state = document.querySelector("#machine-state")?.dataset.state;
+					const tone = document.querySelector("#note-status")?.dataset.tone;
+					const text = document.querySelector("#note-status")?.textContent ?? "";
+					return (
+						state === "running" &&
+						tone === "ok" &&
+						text.includes("Loaded the note saved in an earlier session") &&
+						document.querySelector("#note-input")?.value === expected &&
+						document.querySelector("#save-button")?.disabled === false
+					);
+				},
+				opfsNote,
+				{ timeout: 120_000 },
+			);
+			assert.equal(await page.locator("#fact-storage").textContent(), "demo · OPFS");
+			assert.equal(await page.inputValue("#note-input"), opfsNote);
+			await page.click("#stop-button");
+			await waitForState(page, "stopped");
+			await page.waitForFunction(
+				() =>
+					document.querySelector('#storage-list .storage-item[data-storage="demo"]')?.dataset
+						.status === "ready",
+			);
+		}
 
 		assert.deepEqual(errors, [], `browser reported errors (${target}): ${errors.join(" | ")}`);
 		await context.close();

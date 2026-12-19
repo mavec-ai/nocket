@@ -143,7 +143,9 @@ explicitly; with a Content-Security-Policy allow `worker-src blob:` (details in
 [`packages/web/README.md`](packages/web/README.md#worker-transport-csp-and-multi-cpu)).
 
 Try the persistent Alpine demo live at <https://nocket-ten.vercel.app/>, or run
-it locally:
+it locally. The demo shows the actual worker transport and storage backend and
+includes a panel to list storages, export/import `.nocket` archives, remove
+storages, and migrate `demo` from IndexedDB to OPFS with progress:
 
 ```sh
 bun run build:demo   # builds @nocket/web and the static site in apps/demo/dist
@@ -502,7 +504,7 @@ packages/node   @nocket/node   Node runtime + Node SDK (Node SDK API; runtime he
 packages/cli    @nocket/cli    nocket CLI (args, UI, shell/run/template; depends on @nocket/node)
 packages/web    @nocket/web    browser runtime, storage + archive helpers, bundle + unkernel.wasm + alpine.erofs
 packages/mcp    @nocket/mcp    stdio MCP server for AI agent sandboxes (bin: nocket-mcp)
-apps/demo       @nocket/demo   static Vercel demo (persistent @nocket/alpine), Range preview server, browser tests
+apps/demo       @nocket/demo   static Vercel demo (persistent @nocket/alpine, storage panel/OPFS), Range preview server, browser tests
 distros/                     pinned Alpine distro image copied into @nocket/web's dist
 examples/                    node.mjs
 docs/guides/                 sandbox, persistence, network policy recipes

@@ -276,6 +276,7 @@ a worker", and "Boot options and helpers"):
   inline/CSP-blocked/private contexts or custom network backends; changing defaults
   would trade compatibility for an inconsistent microbenchmark.
 - **Still open for future work:** full `apk add` network workloads on OPFS, longer
-  multi-run benchmarks per engine, and optional UI/progress presentation for very
-  large migrations; the bounded batch scan/write already keeps memory to one
-  4 KiB-aligned extent buffer per flush.
+  multi-run benchmarks per engine, and an optional reusable UI/progress component
+  for very large migrations (the static demo now displays `onProgress` status);
+  the bounded batch scan/write already keeps memory to one 4 KiB-aligned extent
+  buffer per flush.
